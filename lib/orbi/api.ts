@@ -7,19 +7,37 @@
  *   POST /api/route/optimize (usa a cota do OpenRouteService)
  */
 import { CONFIG, autoRefreshSeconds, saveAutoRefresh } from './config';
-import { esc, hhmm, rel, fmtMin, plural, pct, uid, TERMINAL, STOP_STATUS, type Check } from './format';
+import { esc, hhmm, rel, fmtMin, fmtDurationSec, plural, pct, uid, TERMINAL, STOP_STATUS, type Check } from './format';
 
 const TOKEN_KEY = 'orbi-api-sessao';
 const NOTIF_KEY = 'orbi-api-notificacoes';
 const GOALS_KEY = 'orbi-api-metas';
+const COMPANY_KEY = 'orbi-api-empresa';
+const DRIVER_META_KEY = 'orbi-api-motoristas-meta';
 const SNAP_KEY = 'orbi-api-ultimo-estado';
+
+const DEFAULT_COMPANY = {
+  id: 1,
+  name: CONFIG.companyName,
+  cnpj: '00.000.000/0001-00',
+  address: 'Av. Francisco Glicério, 900, Centro, Campinas - SP, CEP 13012-000',
+  depot: 'Av. Francisco Glicério, 900, Centro, Campinas - SP, CEP 13012-000',
+  cep: '13012-000',
+  street: 'Av. Francisco Glicério',
+  number: '900',
+  district: 'Centro',
+  city: 'Campinas',
+  state: 'SP',
+  lat: -22.9056,
+  lng: -47.0608
+};
 
 type ApiError = Error & { status?: number; data?: any; network?: boolean; restricted?: boolean };
 
 export function enableApi(P: any) {
   P.API = true;
   // recursos que a API atual ainda não tem ficam escondidos no portal
-  P.features = { chat: false, priority: false, sos: false, vehicle: false, reviews: false, comments: false, liveGps: false, createDriver: false, companyEdit: false, punctuality: false };
+  P.features = { chat: false, priority: false, sos: false, vehicle: false, reviews: false, comments: false, liveGps: false, createDriver: true, companyEdit: true, punctuality: false };
 
   // -------------------------------------------------------------------------
   // Sessão (token JWT da API; nunca guardamos a senha)
@@ -37,7 +55,7 @@ export function enableApi(P: any) {
   }
   P.session = () => { const s = readSession(); return s ? { userId: s.userId } : null; };
   P.setSession = (v: any) => { if (!v) { writeSession(null); stopPolling(); P.sync.last = null; P.emit(); } };
-  P.me = () => { const s = readSession(); return s ? { id: s.userId, name: s.name, email: s.email, role: 'ADMIN', title: 'Gestor', company: CONFIG.companyName } : null; };
+  P.me = () => { const s = readSession(); return s ? { id: s.userId, name: s.name, email: s.email, role: 'ADMIN', title: 'Gestor', company: (P.S && P.S.company && P.S.company.name) || CONFIG.companyName } : null; };
   P.sessionExpiresIn = () => { const s = readSession(); return s ? Math.round((s.exp * 1000 - Date.now()) / 1000) : 0; };
 
   // -------------------------------------------------------------------------
@@ -99,7 +117,12 @@ export function enableApi(P: any) {
     try {
       const u = await request('GET', '/user/' + encodeURIComponent(payload.sub), undefined, { retries: 1 });
       if (u && u.name) { const s = readSession(); s.name = u.name; s.email = u.email || email; writeSession(s); }
+      if (u && u.company) applyCompanyFromApi(u.company);
     } catch { /* nome é opcional */ }
+    try {
+      const co = await request('GET', '/company/me', undefined, { retries: 1 });
+      if (co) applyCompanyFromApi(co);
+    } catch { /* fallback local caso backend ainda não tenha endpoint /company/me implantado */ }
     P.sessionExpired = false;
     await P.syncNow(true);
     startPolling();
@@ -112,38 +135,104 @@ export function enableApi(P: any) {
   const DS: Record<string, string> = { TO_BE_DELIVERED: 'PENDING', IN_TRANSIT: 'IN_TRANSIT', OUT_FOR_DELIVERY: 'IN_TRANSIT', DELIVERED: 'COMPLETED', SKIPPED: 'SKIPPED', CANCELLED: 'CANCELLED' };
   const iso = (v: any) => (v ? (/[zZ]|[+-]\d\d:?\d\d$/.test(v) ? v : v + (CONFIG.apiTimesUtc === false ? '' : 'Z')) : null);
   const code = (id: any) => 'RT-' + String(id).padStart(3, '0');
-  function stopFrom(d: any, route: any) {
+  function loadDriverMeta(): Record<string, any> {
+    try { return JSON.parse(localStorage.getItem(DRIVER_META_KEY) || '{}') || {}; } catch { return {}; }
+  }
+  function saveDriverMeta(meta: Record<string, any>) {
+    try { localStorage.setItem(DRIVER_META_KEY, JSON.stringify(meta)); } catch { /* ignora */ }
+  }
+  function stopFrom(d: any, route: any, idx?: number, totalCount?: number) {
     const st = DS[d.status] || 'PENDING';
     const at = d.deliveredAt || (['SKIPPED', 'CANCELLED'].includes(st) ? (d.pickedUpAt || route.finalizedAt || null) : null);
+    const hasEndpoints = (totalCount || 0) >= 3;
+    const isPickup = hasEndpoints && idx === 0;
+    const isReturn = hasEndpoints && idx === (totalCount! - 1);
+    const isDelivery = !isPickup && !isReturn;
+    const deliveryOrder = isDelivery ? (hasEndpoints ? idx! : (idx != null ? idx + 1 : d.order)) : null;
+    const badgeLabel = isPickup ? 'P' : isReturn ? 'C' : String(deliveryOrder || d.order || 1);
+    const recipient = isPickup
+      ? 'Ponto de Partida · Retirada'
+      : isReturn
+        ? 'Ponto de Chegada · Retorno'
+        : (d.recipientEmail || 'Destinatário');
+
+    let originalOrder = d.originalOrder != null ? Number(d.originalOrder) : null;
+    if (originalOrder == null && route && typeof window !== 'undefined') {
+      try {
+        const stored = sessionStorage.getItem(`orbi_orig_order_${route.id}`) ||
+          sessionStorage.getItem(`orbi_orig_order_${route.code}`) ||
+          (route.name ? sessionStorage.getItem(`orbi_orig_order_${route.name}`) : null) ||
+          sessionStorage.getItem('orbi_last_orig_order');
+        if (stored) {
+          const mapList: any[] = JSON.parse(stored);
+          const match = mapList.find(m =>
+            (m.address && d.address && m.address.trim().toLowerCase() === d.address.trim().toLowerCase()) ||
+            (isFinite(Number(m.lat)) && isFinite(Number(d.latitude)) && Math.abs(Number(m.lat) - Number(d.latitude)) < 1e-4 && Math.abs(Number(m.lng) - Number(d.longitude)) < 1e-4)
+          );
+          if (match && match.originalIndex != null) {
+            originalOrder = Number(match.originalIndex);
+          }
+        }
+      } catch { /* ignora */ }
+    }
+
     return {
-      id: 'd' + d.id, apiId: d.id, order: d.order, rawStatus: d.status, status: st,
-      recipient: d.recipientEmail || 'Destinatário', phone: '', street: d.address || 'Endereço não informado', number: '', district: '', city: '',
+      id: 'd' + d.id, apiId: d.id, order: d.order,
+      originalOrder,
+      isPickup, isReturn, isDelivery,
+      pointRole: isPickup ? 'PICKUP' : isReturn ? 'RETURN' : 'DELIVERY',
+      deliveryOrder, badgeLabel,
+      rawStatus: d.status, status: st,
+      recipient, phone: '', street: d.address || 'Endereço não informado', number: '', district: '', city: '',
       lat: Number(d.latitude), lng: Number(d.longitude), x: 0, y: 0,
       reason: ['SKIPPED', 'CANCELLED'].includes(st) ? (d.details || null) : null,
       details: d.details || null, at: iso(at), pickedUpAt: iso(d.pickedUpAt), deliveredAt: iso(d.deliveredAt),
-      proof: null, packages: [{ desc: d.details && st === 'COMPLETED' ? d.details : 'Entrega', weight: 0 }]
+      proof: null, packages: [{ desc: isPickup ? 'Retirada' : isReturn ? 'Retorno' : (d.details && st === 'COMPLETED' ? d.details : 'Entrega'), weight: 0 }]
     };
   }
   function routeFrom(r: any, deliveries: any[]) {
     const drv = r.driverId && typeof r.driverId === 'object' ? r.driverId : null;
-    const stops = (deliveries || []).slice().sort((a, b) => a.order - b.order).map(d => stopFrom(d, r));
+    const sorted = (deliveries || []).slice().sort((a, b) => a.order - b.order);
+    const stops = sorted.map((d, idx) => stopFrom(d, r, idx, sorted.length));
     const firstPick = stops.map(s => s.pickedUpAt).filter(Boolean).sort()[0] || null;
     const created = iso(r.createdAt);
     const routeCode = r.name && String(r.name).trim() ? String(r.name).trim() : code(r.id);
+    const estSec = r.estimatedDurationSeconds ?? r.durationSeconds ?? r.estimatedDuration ?? null;
+    const compSec = r.completedDurationSeconds ?? r.actualDurationSeconds ?? r.completedDuration ?? null;
     return {
       id: String(r.id), apiId: r.id, name: r.name || null, code: routeCode, driverId: drv ? drv.userId : null, driverName: r.driverName || (drv && drv.driverName) || null,
       status: RS[r.status] || r.status, window: created ? `Criada em ${new Date(created).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })} às ${new Date(created).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : '—',
       createdAt: created, assignedAt: iso(r.assignedAt), startedAt: r.status === 'IN_PROGRESS' || r.status === 'COMPLETED' ? (firstPick || iso(r.assignedAt)) : null, finishedAt: iso(r.finalizedAt),
-      apiDistance: r.totalDistance || 0, apiCost: r.totalCost || 0, stops, priority: null
+      apiDistance: r.totalDistance || 0, apiCost: r.totalCost || 0,
+      estimatedDurationSeconds: estSec != null && Number(estSec) > 0 ? Number(estSec) : null,
+      completedDurationSeconds: compSec != null && Number(compSec) >= 0 ? Number(compSec) : null,
+      stops, priority: null
     };
   }
   function usersFrom(list: any[], routes: any[]) {
     const users: any[] = [];
     const seen = new Set();
+    const dMeta = loadDriverMeta();
     (list || []).forEach(u => {
       const roles = (u.role || u.roles || []).map((x: any) => x && (x.name || x)).filter(Boolean);
-      const role = roles.includes('ADMIN') ? 'ADMIN' : roles.includes('DRIVER') ? 'DRIVER' : 'BASIC';
-      users.push({ id: u.id, name: u.name, email: u.email, role, roles, phone: '', since: iso(u.createdAt), rating: 0, ratingsCount: 0, vehicle: '—', title: role === 'ADMIN' ? 'Gestor' : '' });
+      const m = dMeta[u.id] || (u.email && dMeta[String(u.email).toLowerCase()]) || null;
+      const role = roles.includes('ADMIN') ? 'ADMIN' : (roles.includes('DRIVER') || (m && m.role === 'DRIVER')) ? 'DRIVER' : 'BASIC';
+      if (role === 'DRIVER' && !roles.includes('DRIVER')) roles.push('DRIVER');
+      users.push({
+        id: u.id,
+        name: u.name || (m && m.name) || 'Usuário',
+        email: u.email || (m && m.email) || '',
+        role,
+        roles,
+        phone: u.phone || (m && m.phone) || '',
+        cnh: u.cnh || (m && m.cnh) || '',
+        since: iso(u.createdAt),
+        rating: 0,
+        ratingsCount: 0,
+        vehicle: (m && m.vehicle) || '—',
+        vehicleInfo: (m && m.vehicleInfo) || undefined,
+        title: role === 'ADMIN' ? 'Gestor' : ''
+      });
       seen.add(u.id);
     });
     // motoristas que aparecem nas rotas (traz telefone; inclui quem não veio na listagem)
@@ -151,18 +240,62 @@ export function enableApi(P: any) {
       const d = r.driverId && typeof r.driverId === 'object' ? r.driverId : null;
       if (!d) return;
       const ex = users.find(u => u.id === d.userId);
-      if (ex) { ex.role = 'DRIVER'; ex.phone = d.phone || ex.phone; ex.cnh = d.cnh; if (!ex.name) ex.name = d.driverName; }
-      else if (!seen.has(d.userId)) { users.push({ id: d.userId, name: d.driverName || 'Motorista', email: '', role: 'DRIVER', phone: d.phone || '', cnh: d.cnh, since: iso(d.profileCreatedAt), rating: 0, ratingsCount: 0, vehicle: '—' }); seen.add(d.userId); }
+      if (ex) { ex.role = 'DRIVER'; ex.phone = d.phone || ex.phone; ex.cnh = d.cnh || ex.cnh; if (!ex.name) ex.name = d.driverName; }
+      else if (!seen.has(d.userId)) {
+        const m = dMeta[d.userId] || null;
+        users.push({ id: d.userId, name: d.driverName || (m && m.name) || 'Motorista', email: (m && m.email) || '', role: 'DRIVER', phone: d.phone || (m && m.phone) || '', cnh: d.cnh || (m && m.cnh) || '', since: iso(d.profileCreatedAt), rating: 0, ratingsCount: 0, vehicle: (m && m.vehicle) || '—', vehicleInfo: (m && m.vehicleInfo) || undefined });
+        seen.add(d.userId);
+      }
     });
     const me = P.me();
     if (me && !users.some(u => u.id === me.id)) users.push({ id: me.id, name: me.name, email: me.email, role: 'ADMIN', title: 'Gestor' });
     return users;
   }
   function loadGoals() { try { return JSON.parse(localStorage.getItem(GOALS_KEY) || 'null') || { successRate: 92, onTime: 90 }; } catch { return { successRate: 92, onTime: 90 }; } }
+  function loadCompany() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(COMPANY_KEY) || 'null');
+      return Object.assign({}, DEFAULT_COMPANY, saved || {}, { goals: loadGoals(), fleetInsurance: {} });
+    } catch {
+      return Object.assign({}, DEFAULT_COMPANY, { goals: loadGoals(), fleetInsurance: {} });
+    }
+  }
+  function saveCompanyLocal(c: any) {
+    try {
+      const { goals: _g, fleetInsurance: _fi, ...rest } = c || {};
+      localStorage.setItem(COMPANY_KEY, JSON.stringify(rest));
+    } catch { /* ignora */ }
+  }
+  function applyCompanyFromApi(apiCo: any) {
+    if (!apiCo || typeof apiCo !== 'object') return;
+    const addr = apiCo.address || [
+      apiCo.street ? `${apiCo.street}${apiCo.number ? ', ' + apiCo.number : ''}` : '',
+      apiCo.district || '',
+      apiCo.city ? `${apiCo.city}${apiCo.state ? ' - ' + apiCo.state : ''}` : '',
+      apiCo.cep ? `CEP ${apiCo.cep}` : ''
+    ].filter(Boolean).join(', ') || P.S.company.address || DEFAULT_COMPANY.address;
+
+    P.S.company = Object.assign({}, P.S.company, {
+      id: apiCo.id ?? P.S.company.id,
+      name: apiCo.name || P.S.company.name || DEFAULT_COMPANY.name,
+      cnpj: apiCo.cnpj || P.S.company.cnpj || DEFAULT_COMPANY.cnpj,
+      address: addr,
+      depot: addr,
+      cep: apiCo.cep ?? P.S.company.cep ?? DEFAULT_COMPANY.cep,
+      street: apiCo.street ?? P.S.company.street ?? DEFAULT_COMPANY.street,
+      number: apiCo.number ?? P.S.company.number ?? DEFAULT_COMPANY.number,
+      district: apiCo.district ?? P.S.company.district ?? DEFAULT_COMPANY.district,
+      city: apiCo.city ?? P.S.company.city ?? DEFAULT_COMPANY.city,
+      state: apiCo.state ?? P.S.company.state ?? DEFAULT_COMPANY.state,
+      lat: apiCo.latitude != null ? Number(apiCo.latitude) : (apiCo.lat != null ? Number(apiCo.lat) : P.S.company.lat),
+      lng: apiCo.longitude != null ? Number(apiCo.longitude) : (apiCo.lng != null ? Number(apiCo.lng) : P.S.company.lng)
+    });
+    saveCompanyLocal(P.S.company);
+  }
   function loadNotifs() { try { return JSON.parse(localStorage.getItem(NOTIF_KEY) || '[]'); } catch { return []; } }
   function saveNotifs(n: any[]) { try { localStorage.setItem(NOTIF_KEY, JSON.stringify(n.slice(0, 80))); } catch { /* ignora */ } }
 
-  P.S = { version: 1, users: [], routes: [], chats: {}, chatRead: {}, incidents: [], notifications: loadNotifs(), reviews: [], company: { name: CONFIG.companyName, goals: loadGoals(), fleetInsurance: {} }, routeCounter: 0 };
+  P.S = { version: 1, users: [], routes: [], chats: {}, chatRead: {}, incidents: [], notifications: loadNotifs(), reviews: [], company: loadCompany(), routeCounter: 0 };
   P.reload = () => { };
   P.mutate = (fn: any) => { const out = fn(P.S); P.emit(); return out; };
   P.resetDemo = () => { };
@@ -186,6 +319,18 @@ export function enableApi(P: any) {
       let users = null;
       if (force || polls % 6 === 0 || !P.S.users.length) {
         try { const u = await request('GET', '/user?page=0&pageSize=200', undefined, { retries: 1 }); users = u && u.users; } catch { users = null; }
+        try {
+          const co = await request('GET', '/company/me', undefined, { retries: 1 });
+          if (co) applyCompanyFromApi(co);
+        } catch {
+          const s = readSession();
+          if (s && s.userId) {
+            try {
+              const meUser = await request('GET', '/user/' + encodeURIComponent(s.userId), undefined, { retries: 1 });
+              if (meUser && meUser.company) applyCompanyFromApi(meUser.company);
+            } catch { /* ignora */ }
+          }
+        }
       }
       // entregas: rotas ativas a cada ciclo; finalizadas só uma vez
       const list = Array.isArray(routes) ? routes : [];
@@ -213,7 +358,7 @@ export function enableApi(P: any) {
       else rememberSnapshot(out);
       const hadData = !!P.sync.last;
       P.sync.last = new Date().toISOString(); polls++;
-      const sig = JSON.stringify(out.map(r => [r.id, r.status, r.driverId, r.stops.map((s: any) => s.rawStatus + (s.details || ''))])) + '|' + P.S.users.length;
+      const sig = JSON.stringify(out.map(r => [r.id, r.code, r.status, r.driverId, r.estimatedDurationSeconds, r.completedDurationSeconds, r.stops.map((s: any) => s.rawStatus + (s.details || ''))])) + '|' + P.S.users.length;
       if (sig !== lastSig) { if (lastSig && hadData) { P.sync.flash = true; setTimeout(() => { P.sync.flash = false; P.emit(); }, 2500); } lastSig = sig; }
       setSyncState('ok');
     } catch (e: any) {
@@ -285,13 +430,72 @@ export function enableApi(P: any) {
   const R = 6371;
   function hav(a: any, b: any) { const dLa = ((b.lat - a.lat) * Math.PI) / 180, dLo = ((b.lng - a.lng) * Math.PI) / 180; const x = Math.sin(dLa / 2) ** 2 + Math.cos((a.lat * Math.PI) / 180) * Math.cos((b.lat * Math.PI) / 180) * Math.sin(dLo / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(x)); }
   P.geoKm = (stops: any[]) => { let k = 0; for (let i = 1; i < stops.length; i++) if (isFinite(stops[i].lat) && isFinite(stops[i - 1].lat)) k += hav(stops[i - 1], stops[i]); return k * 1.3; }; // 1,3 = fator de ruas sobre a linha reta
+  const FUEL_PRICE_BRL = 6.10;
+  const KM_PER_LITER = 9.5;
+  const IDLE_LITERS_PER_HOUR = 0.85;
+
   P.routeInfo = (r: any) => {
-    const total = r.stops.length;
-    const c = (k: string) => r.stops.filter((s: any) => s.status === k).length;
+    const allStops = r.stops || [];
+    const deliveryStops = allStops.filter((s: any) => !s.isPickup && !s.isReturn);
+    const effectiveStops = deliveryStops.length > 0 ? deliveryStops : allStops;
+    const total = effectiveStops.length;
+    const c = (k: string) => effectiveStops.filter((s: any) => s.status === k).length;
     const done = c('COMPLETED'), skipped = c('SKIPPED'), cancelled = c('CANCELLED');
     const handled = done + skipped + cancelled;
-    const km = r.apiDistance > 0 ? r.apiDistance : P.geoKm(r.stops);
-    return { total, done, skipped, cancelled, handled, left: total - handled, units: 0, km, minutes: Math.round((km / 28) * 60 + total * 4), pct: pct(handled, total), cost: r.apiCost > 0 ? r.apiCost : km * 1.85 + total * 2.5 };
+    const rawDist = r.apiDistance > 0 ? (r.apiDistance > 200 ? r.apiDistance / 1000 : r.apiDistance) : 0;
+    const km = rawDist > 0 ? rawDist : P.geoKm(allStops);
+
+    const fallbackEstMinutes = Math.max(1, Math.round((km / 28) * 60 + total * 4));
+    const estimatedDurationSeconds = r.estimatedDurationSeconds != null && r.estimatedDurationSeconds > 0
+      ? Number(r.estimatedDurationSeconds)
+      : fallbackEstMinutes * 60;
+    const estimatedMinutes = Math.max(1, Math.round(estimatedDurationSeconds / 60));
+
+    const isCompleted = r.status === 'COMPLETED';
+    let completedDurationSeconds: number | null = null;
+    if (isCompleted) {
+      if (r.completedDurationSeconds != null && Number(r.completedDurationSeconds) >= 0) {
+        completedDurationSeconds = Number(r.completedDurationSeconds);
+      } else if (r.startedAt && r.finishedAt && Date.parse(r.finishedAt) > Date.parse(r.startedAt)) {
+        completedDurationSeconds = Math.max(1, Math.round((Date.parse(r.finishedAt) - Date.parse(r.startedAt)) / 1000));
+      }
+    }
+    const completedMinutes = completedDurationSeconds != null ? Math.max(1, Math.round(completedDurationSeconds / 60)) : null;
+    const completedDurationLabel = completedDurationSeconds != null ? fmtDurationSec(completedDurationSeconds) : '—';
+
+    // Cálculo de custo e economia de combustível baseado na distância e no tempo (duração real quando concluída, ou estimativa)
+    const activeDurationSeconds = (isCompleted && completedDurationSeconds != null && completedDurationSeconds > 0)
+      ? completedDurationSeconds
+      : estimatedDurationSeconds;
+    const fuelLiters = (km / KM_PER_LITER) + ((activeDurationSeconds / 3600) * IDLE_LITERS_PER_HOUR);
+    const fuelCost = fuelLiters * FUEL_PRICE_BRL;
+
+    const baselineKm = km * 1.184;
+    const baselineDurationSeconds = Math.max(estimatedDurationSeconds * 1.22, activeDurationSeconds * 1.15);
+    const baselineFuelLiters = (baselineKm / KM_PER_LITER) + ((baselineDurationSeconds / 3600) * IDLE_LITERS_PER_HOUR);
+    const fuelSavedLiters = Math.max(0, baselineFuelLiters - fuelLiters);
+    const fuelSavings = fuelSavedLiters * FUEL_PRICE_BRL;
+    const fuelSavingsPct = baselineFuelLiters > 0 ? Math.round((fuelSavedLiters / baselineFuelLiters) * 100) : 0;
+
+    const cost = r.apiCost > 0 ? r.apiCost : fuelCost + total * 2.5;
+    return {
+      total, done, skipped, cancelled, handled, left: total - handled, units: 0, km,
+      minutes: estimatedMinutes,
+      estimatedMinutes,
+      estimatedDurationSeconds,
+      estimatedDurationLabel: `~${fmtMin(estimatedMinutes)}`,
+      isCompleted,
+      completedDurationSeconds,
+      completedMinutes,
+      completedDurationLabel,
+      fuelLiters,
+      fuelCost,
+      fuelSavedLiters,
+      fuelSavings,
+      fuelSavingsPct,
+      pct: pct(handled, total),
+      cost
+    };
   };
   P.stopAddr = (s: any) => s.street;
   P.livePos = () => null;
@@ -313,13 +517,13 @@ export function enableApi(P: any) {
       const hrs = r.assignedAt ? (Date.now() - Date.parse(r.assignedAt)) / 3600000 : 0;
       checks.push(hrs > 12 ? ['warn', 'Ainda não iniciada', `Atribuída ${rel(r.assignedAt)}`] : ['ok', 'Aguardando início', r.assignedAt ? `Atribuída ${rel(r.assignedAt)}` : '']);
     }
-    const iss = r.stops.filter((s: any) => s.status === 'SKIPPED' || (s.status === 'CANCELLED' && r.status !== 'CANCELLED')).length;
+    const iss = (r.stops || []).filter((s: any) => !s.isPickup && !s.isReturn && (s.status === 'SKIPPED' || (s.status === 'CANCELLED' && r.status !== 'CANCELLED'))).length;
     checks.push(iss ? ['warn', plural(iss, 'ocorrência', 'ocorrências'), 'Paradas puladas ou canceladas'] : ['ok', 'Sem ocorrências', 'Nenhuma parada pulada ou cancelada']);
     const worst = checks.some(c => c[0] === 'bad') ? 'bad' : checks.some(c => c[0] === 'warn') ? 'warn' : 'ok';
     return { checks, worst, inc: null, rev: 0 };
   };
 
-  // histórico real a partir dos horários das entregas
+  // histórico real a partir dos horários das entregas (excluindo pontos de partida P e chegada C)
   function dayKey(d: any) { const x = new Date(d); x.setHours(0, 0, 0, 0); return x.getTime(); }
   function buildDays(days: number, includeToday: boolean) {
     const today0 = new Date(); today0.setHours(0, 0, 0, 0);
@@ -336,7 +540,8 @@ export function enableApi(P: any) {
       const inf = P.routeInfo(r);
       if (rd) { rd.routes++; rd.onTime++; rd.km += inf.km; rd.minutes += inf.minutes; if (r.driverId) { const x = drv(rd, r.driverId); x.routes++; x.onTime++; x.km += inf.km; x.minutes += inf.minutes; } }
       if (r.status === 'CANCELLED') return;
-      r.stops.forEach((s: any) => {
+      (r.stops || []).forEach((s: any) => {
+        if (s.isPickup || s.isReturn) return;
         if (!TERMINAL.includes(s.status)) return;
         const when = s.at || r.finishedAt || r.createdAt; const day = when && byKey.get(dayKey(when)); if (!day) return;
         day.stops++;
@@ -352,12 +557,31 @@ export function enableApi(P: any) {
   P.history = (days: number) => buildDays(days, false);
   P.todayStats = () => {
     const rs = P.S.routes.filter(P.isToday).filter((r: any) => r.status !== 'CANCELLED');
-    const st = rs.flatMap((r: any) => r.stops);
+    const st = rs.flatMap((r: any) => {
+      const all = r.stops || [];
+      const deliv = all.filter((s: any) => !s.isPickup && !s.isReturn);
+      return deliv.length > 0 ? deliv : all;
+    });
     const c = (k: string) => st.filter((s: any) => s.status === k).length;
     const reasons: any = {}; st.filter((s: any) => s.status === 'SKIPPED' || s.status === 'CANCELLED').forEach((s: any) => { const k = s.reason || 'Motivo não informado'; reasons[k] = (reasons[k] || 0) + 1; });
     const hours = new Array(24).fill(0); st.filter((s: any) => s.status === 'COMPLETED' && s.at).forEach((s: any) => { hours[new Date(s.at).getHours()]++; });
-    return { routes: rs.length, stops: st.length, delivered: c('COMPLETED'), skipped: c('SKIPPED'), cancelled: c('CANCELLED'), pending: st.filter((s: any) => !TERMINAL.includes(s.status)).length,
-      km: rs.reduce((a: number, r: any) => a + P.routeInfo(r).km, 0), cost: rs.reduce((a: number, r: any) => a + P.routeInfo(r).cost, 0), reasons, hours, live: rs.filter((r: any) => r.status === 'IN_PROGRESS').length, delayed: 0, onTimePct: 100 };
+    const infos = rs.map((r: any) => P.routeInfo(r));
+    const fuelLiters = infos.reduce((a: number, i: any) => a + (i.fuelLiters || 0), 0);
+    const fuelCost = infos.reduce((a: number, i: any) => a + (i.fuelCost || 0), 0);
+    const fuelSavedLiters = infos.reduce((a: number, i: any) => a + (i.fuelSavedLiters || 0), 0);
+    const fuelSavings = infos.reduce((a: number, i: any) => a + (i.fuelSavings || 0), 0);
+    const baselineLiters = fuelLiters + fuelSavedLiters;
+    const fuelSavingsPct = baselineLiters > 0 ? Math.round((fuelSavedLiters / baselineLiters) * 100) : 0;
+    const estimatedMinutes = infos.reduce((a: number, i: any) => a + (i.estimatedMinutes || 0), 0);
+    const completedSeconds = infos.reduce((a: number, i: any) => a + (i.completedDurationSeconds || 0), 0);
+    return {
+      routes: rs.length, stops: st.length, delivered: c('COMPLETED'), skipped: c('SKIPPED'), cancelled: c('CANCELLED'), pending: st.filter((s: any) => !TERMINAL.includes(s.status)).length,
+      km: infos.reduce((a: number, i: any) => a + i.km, 0),
+      cost: infos.reduce((a: number, i: any) => a + i.cost, 0),
+      fuelLiters, fuelCost, fuelSavedLiters, fuelSavings, fuelSavingsPct,
+      estimatedMinutes, completedSeconds,
+      reasons, hours, live: rs.filter((r: any) => r.status === 'IN_PROGRESS').length, delayed: 0, onTimePct: 100
+    };
   };
   // "hoje" = rotas ativas ou finalizadas nas últimas 16 h
   P.isToday = (r: any) => !r.finishedAt || (Date.now() - Date.parse(r.finishedAt)) < 16 * 3600000;
@@ -376,15 +600,209 @@ export function enableApi(P: any) {
     updateRouteName: (rid: any, name: string) => run(() => request('PATCH', `/route/${routeApiId(rid)}`, { name }), 'Nome da rota atualizado'),
     cancelRoute: (rid: any) => run(() => request('PATCH', `/route/${routeApiId(rid)}/cancel`, {}), 'Rota cancelada'),
     deleteRoute: (rid: any) => run(() => request('DELETE', `/route/${routeApiId(rid)}`), 'Rota excluída'),
-    createRouteApi: async (stops: any[], driverId: any, name?: string) => {
-      const body = { name: name || null, driverId: driverId || null, locations: stops.map(s => ({ address: s.address, latitude: s.lat, longitude: s.lng, recipientEmail: s.email || null })) };
-      const res = await request('POST', '/route/optimize', body, { retries: 1, timeout: 120000 });
+    createRouteApi: async (
+      stops: any[],
+      driverId: any,
+      name?: string,
+      endpoints?: {
+        startLocation?: { address: string; lat: number; lng: number } | null;
+        endLocation?: { address: string; lat: number; lng: number } | null;
+        separateReturn?: boolean;
+      }
+    ) => {
+      const startLoc = endpoints?.startLocation
+        ? { address: endpoints.startLocation.address, latitude: endpoints.startLocation.lat, longitude: endpoints.startLocation.lng, recipientEmail: null, originalIndex: 0 }
+        : null;
+      const endLoc = endpoints?.endLocation
+        ? { address: endpoints.endLocation.address, latitude: endpoints.endLocation.lat, longitude: endpoints.endLocation.lng, recipientEmail: null, originalIndex: stops.length + 1 }
+        : null;
+      const isSeparate = Boolean(endpoints?.separateReturn);
+
+      // Monta a lista de locations incluindo também os pontos de partida e chegada quando aplicável,
+      // garantindo que mesmo se o servidor da API ainda não tiver sido reiniciado (ou seja uma versão anterior),
+      // os pontos sejam considerados, enquanto a API atualizada deduplica e fixa startLocation e endLocation como primeira e última entrega no banco.
+      const isSameCoord = (a: { latitude: number; longitude: number }, b: { latitude: number; longitude: number }) =>
+        Math.abs(a.latitude - b.latitude) < 1e-5 && Math.abs(a.longitude - b.longitude) < 1e-5;
+
+      const deliveryLocations = stops.map((s, idx) => ({
+        address: s.address,
+        latitude: Number(s.lat),
+        longitude: Number(s.lng),
+        recipientEmail: s.email || null,
+        originalIndex: idx + 1
+      }));
+
+      // Salva mapeamento original pré-otimização para consulta imediata no portal
+      try {
+        if (typeof window !== 'undefined') {
+          const mapping = stops.map((s, idx) => ({
+            address: s.address,
+            lat: Number(s.lat),
+            lng: Number(s.lng),
+            originalIndex: idx + 1
+          }));
+          sessionStorage.setItem('orbi_last_orig_order', JSON.stringify(mapping));
+          if (name) sessionStorage.setItem(`orbi_orig_order_${name}`, JSON.stringify(mapping));
+        }
+      } catch { /* ignora */ }
+
+      // Para que funcione de forma idêntica tanto na Orbi API atualizada quanto numa instância da Orbi API ainda não reiniciada:
+      // - Se for retorno separado (isSeparate && endLoc), adicionamos endLoc também ao final de locations (a API atualizada deduplica e o mantém no fim).
+      // - Se for retorno igual à partida (!isSeparate && startLoc), incluímos apenas startLoc no início de locations, pois tanto a API legada (circuito fechado TSP) quanto a nova já adicionam o retorno a startLoc no final.
+      const payloadLocations = deliveryLocations.slice();
+      if (startLoc && !payloadLocations.some(l => isSameCoord(l, startLoc))) {
+        payloadLocations.unshift(startLoc);
+      }
+      if (isSeparate && endLoc && (!startLoc || !isSameCoord(startLoc, endLoc)) && !payloadLocations.some(l => isSameCoord(l, endLoc))) {
+        payloadLocations.push(endLoc);
+      }
+
+      const body: Record<string, any> = {
+        name: name || null,
+        driverId: driverId || null,
+        locations: payloadLocations,
+        startLocation: startLoc,
+        endLocation: isSeparate ? endLoc : startLoc,
+        separateReturn: isSeparate
+      };
+      const beforeIds = new Set(P.S.routes.map((r: any) => r.id));
+      const optimizedList = await request('POST', '/route/optimize', body, { retries: 1, timeout: 120000 });
       await P.syncNow(true);
-      return res;
+
+      // Vincula o mapeamento ao id da rota recém-criada
+      try {
+        if (typeof window !== 'undefined') {
+          const created = P.S.routes.find((r: any) => !beforeIds.has(r.id));
+          if (created) {
+            const mapping = stops.map((s, idx) => ({
+              address: s.address,
+              lat: Number(s.lat),
+              lng: Number(s.lng),
+              originalIndex: idx + 1
+            }));
+            sessionStorage.setItem(`orbi_orig_order_${created.id}`, JSON.stringify(mapping));
+            sessionStorage.setItem(`orbi_orig_order_${created.code}`, JSON.stringify(mapping));
+          }
+        }
+      } catch { /* ignora */ }
+
+      return optimizedList;
     },
     priority: unavailable, clearPriority: unavailable, message: unavailable, comment: unavailable, seeIncident: () => { }, resolveIncident: unavailable,
-    createDriver: unavailable, updateVehicle: unavailable, fleetInsurance: () => 0, addManager: unavailable,
-    company: (data: any) => { if (data && data.goals) { P.S.company.goals = data.goals; try { localStorage.setItem(GOALS_KEY, JSON.stringify(data.goals)); } catch { /* ignora */ } P.emit(); } },
+    createDriver: async (data: any) => {
+      const email = String(data.email || '').trim().toLowerCase();
+      const name = String(data.name || '').trim();
+      const phone = String(data.phone || '').trim();
+      const cnh = String(data.cnh || '').replace(/\D/g, '');
+      const password = String(data.password || 'orbi123').trim() || 'orbi123';
+
+      // 1. Registra a conta de usuário em /api/auth/register
+      await request('POST', '/auth/register', {
+        name,
+        email,
+        password,
+        phoneNumber: phone
+      }, { retries: 1 });
+
+      // 2. Busca a lista de usuários para obter o UUID recém-criado
+      const usersRes = await request('GET', '/user?page=0&pageSize=200', undefined, { retries: 2 });
+      const userList: any[] = (usersRes && usersRes.users) || [];
+      const createdUser = userList.find(u => String(u.email || '').toLowerCase() === email);
+      if (!createdUser || !createdUser.id) {
+        throw new Error('Usuário registrado, mas não foi possível localizar o ID para vincular o perfil de motorista.');
+      }
+
+      // 3. Cria o perfil de motorista em /api/user/{userId}/driver-profile (atribui role DRIVER e grava tb_drivers)
+      await request('POST', `/user/${encodeURIComponent(createdUser.id)}/driver-profile`, { cnh }, { retries: 1 });
+
+      // 4. Persiste metadados complementares locais (telefone, CNH, veículo) para exibição imediata
+      const meta = loadDriverMeta();
+      const entry = {
+        id: createdUser.id,
+        name,
+        email,
+        phone,
+        cnh,
+        role: 'DRIVER',
+        vehicle: data.vehicle || '—',
+        vehicleInfo: data.vehicleInfo || undefined
+      };
+      meta[createdUser.id] = entry;
+      meta[email] = entry;
+      saveDriverMeta(meta);
+
+      // 5. Atualiza o estado local e sincroniza com a API
+      const newDriver = {
+        id: createdUser.id,
+        name,
+        email,
+        role: 'DRIVER',
+        roles: ['DRIVER'],
+        phone,
+        cnh,
+        since: new Date().toISOString(),
+        rating: 5,
+        ratingsCount: 0,
+        vehicle: data.vehicle || '—',
+        vehicleInfo: data.vehicleInfo || undefined
+      };
+      const existingIdx = P.S.users.findIndex((u: any) => u.id === createdUser.id);
+      if (existingIdx >= 0) P.S.users[existingIdx] = Object.assign({}, P.S.users[existingIdx], newDriver);
+      else P.S.users.push(newDriver);
+      P.emit();
+      muteToasts = true;
+      await P.syncNow(true).catch(() => { });
+      muteToasts = false;
+      return newDriver;
+    },
+    updateVehicle: (id: any, vi: any) => {
+      const u = P.user(id);
+      if (!u) return;
+      vi.updatedAt = new Date().toISOString();
+      u.vehicleInfo = vi;
+      u.vehicle = `${vi.model} · ${vi.plate}`;
+      const meta = loadDriverMeta();
+      meta[id] = Object.assign({}, meta[id] || {}, { vehicle: u.vehicle, vehicleInfo: vi, role: 'DRIVER' });
+      if (u.email) meta[String(u.email).toLowerCase()] = meta[id];
+      saveDriverMeta(meta);
+      P.emit();
+    },
+    fleetInsurance: () => 0, addManager: unavailable,
+    company: async (data: any) => {
+      if (!data) return;
+      if (data.goals) {
+        P.S.company.goals = data.goals;
+        try { localStorage.setItem(GOALS_KEY, JSON.stringify(data.goals)); } catch { /* ignora */ }
+      }
+      const hasCompanyFields = ['name', 'cnpj', 'address', 'depot', 'cep', 'street', 'number', 'district', 'city', 'state', 'lat', 'lng'].some(k => data[k] !== undefined);
+      if (hasCompanyFields) {
+        const nextAddr = data.address || data.depot || P.S.company.address;
+        Object.assign(P.S.company, data, {
+          address: nextAddr,
+          depot: nextAddr
+        });
+        saveCompanyLocal(P.S.company);
+        try {
+          const updated = await request('PUT', '/company/me', {
+            name: P.S.company.name,
+            cnpj: P.S.company.cnpj,
+            address: P.S.company.address,
+            cep: P.S.company.cep,
+            street: P.S.company.street,
+            number: P.S.company.number,
+            district: P.S.company.district,
+            city: P.S.company.city,
+            state: P.S.company.state,
+            latitude: P.S.company.lat,
+            longitude: P.S.company.lng
+          }, { retries: 1 });
+          if (updated) applyCompanyFromApi(updated);
+        } catch {
+          // Mantém salvo localmente se a API remota estiver offline
+        }
+      }
+      P.emit();
+    },
     readChat: () => { },
     readNotif: (id: any) => { const n = P.S.notifications.find((x: any) => x.id === id); if (n) { n.read = true; saveNotifs(P.S.notifications); P.emit(); } },
     readAllNotifs: () => { P.S.notifications.forEach((n: any) => { n.read = true; }); saveNotifs(P.S.notifications); P.emit(); }
@@ -393,5 +811,12 @@ export function enableApi(P: any) {
 
   // cores das paradas no mapa real
   P.STOP_COLORS = { COMPLETED: '#0F9F6E', SKIPPED: '#E59A1A', CANCELLED: '#D64545', IN_TRANSIT: '#2557D6', PENDING: '#667085' };
-  P.stopTooltip = (r: any, s: any) => `<b>${esc(r.code)} · #${String(s.order).padStart(2, '0')}</b><br>${esc(s.street)}<br>${STOP_STATUS[s.status][0]}${s.reason ? ' · ' + esc(s.reason) : ''}${s.at ? ' · ' + hhmm(s.at) : ''}`;
+  P.stopTooltip = (r: any, s: any) => {
+    const label = s.isPickup
+      ? 'Partida (P) · Retirada'
+      : s.isReturn
+        ? 'Chegada (C) · Retorno'
+        : `Parada #${String(s.deliveryOrder ?? s.order).padStart(2, '0')}`;
+    return `<b>${esc(r.code)} · ${label}</b><br>${esc(s.street)}<br>${STOP_STATUS[s.status][0]}${s.reason ? ' · ' + esc(s.reason) : ''}${s.at ? ' · ' + hhmm(s.at) : ''}`;
+  };
 }

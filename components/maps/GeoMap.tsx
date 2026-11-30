@@ -37,12 +37,24 @@ function getCoords(s: any): { lat: number; lng: number } | null {
 
 const valid = (s: any) => getCoords(s) !== null;
 
-function makeStopSvg(order: number | string, color: string, isNext: boolean) {
+function makeStopSvg(order: number | string, color: string, isNext: boolean, isEndpoint?: boolean) {
+  const text = String(order);
+  const isCombined = text === 'P/C';
+  if (isCombined) {
+    return `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(`
+      <svg xmlns="http://www.w3.org/2000/svg" width="40" height="28" viewBox="0 0 40 28">
+        <rect x="2" y="2" width="36" height="24" rx="12" fill="#0A0A0A" stroke="#2557D6" stroke-width="2.2"/>
+        <text x="20" y="18" font-size="11" font-family="JetBrains Mono, monospace, system-ui" font-weight="800" fill="#ffffff" text-anchor="middle">P/C</text>
+      </svg>
+    `)}`;
+  }
+  const strokeColor = isEndpoint ? (text === 'P' ? '#2557D6' : '#0A0A0A') : '#ffffff';
+  const fillColor = isEndpoint ? (text === 'P' ? '#2557D6' : '#0A0A0A') : color;
   return `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(`
-    <svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 28 28">
-      <circle cx="14" cy="14" r="12" fill="${color}" stroke="#ffffff" stroke-width="2"/>
-      ${isNext ? '<circle cx="14" cy="14" r="13" fill="none" stroke="#2557D6" stroke-width="2.5" opacity="0.8"/>' : ''}
-      <text x="14" y="18" font-size="11.5" font-family="system-ui, -apple-system, sans-serif" font-weight="700" fill="#ffffff" text-anchor="middle">${order}</text>
+    <svg xmlns="http://www.w3.org/2000/svg" width="30" height="30" viewBox="0 0 30 30">
+      <circle cx="15" cy="15" r="12.5" fill="${fillColor}" stroke="#ffffff" stroke-width="2"/>
+      ${isNext || isEndpoint ? `<circle cx="15" cy="15" r="13.8" fill="none" stroke="${strokeColor}" stroke-width="2" opacity="0.85"/>` : ''}
+      <text x="15" y="19" font-size="11.5" font-family="JetBrains Mono, monospace, system-ui" font-weight="700" fill="#ffffff" text-anchor="middle">${text}</text>
     </svg>
   `)}`;
 }
@@ -224,30 +236,82 @@ export default function GeoMap({
         gState.current.polylines.push(poly);
       }
 
-      // Paradas da rota
+      // Paradas da rota (com suporte a P = Partida, C = Chegada, P/C = Partida e Chegada no mesmo ponto, e 1..N = Entregas)
+      const explicitRoles = pts.some((x: any) => x.isPickup || x.isReturn || x.badgeLabel);
+      const firstPt = pts.length > 0 ? pts[0] : null;
+      const lastPt = pts.length > 1 ? pts[pts.length - 1] : null;
+      const firstIsPickup = firstPt && (firstPt.isPickup || (!explicitRoles && pts.length >= 3));
+      const lastIsReturn = lastPt && (lastPt.isReturn || (!explicitRoles && pts.length >= 3));
+      const firstCoords = firstPt ? getCoords(firstPt) : null;
+      const lastCoords = lastPt ? getCoords(lastPt) : null;
+      const sameStartAndEnd =
+        Boolean(firstIsPickup && lastIsReturn && firstCoords && lastCoords) &&
+        Math.abs(firstCoords!.lat - lastCoords!.lat) < 0.00015 &&
+        Math.abs(firstCoords!.lng - lastCoords!.lng) < 0.00015;
+
       pts.forEach((s: any, idx: number) => {
+        if (sameStartAndEnd && idx === pts.length - 1) {
+          // Já renderizado no marcador combinado P/C
+          return;
+        }
         const c = getCoords(s)!;
+        const isPickup = Boolean(s.isPickup || (!explicitRoles && pts.length >= 3 && idx === 0));
+        const isReturn = Boolean(s.isReturn || (!explicitRoles && pts.length >= 3 && idx === pts.length - 1));
+        const isCombinedPC = sameStartAndEnd && idx === 0;
+        const isEndpoint = isPickup || isReturn || isCombinedPC;
         const isNext = s === next && r.status === 'IN_PROGRESS';
         const stColor = (P?.STOP_COLORS && P.STOP_COLORS[s.status]) || '#2557D6';
-        const orderLabel = s.order != null ? s.order : idx + 1;
-        const iconUrl = makeStopSvg(orderLabel, stColor, isNext);
+
+        let orderLabel: string | number;
+        if (isCombinedPC) {
+          orderLabel = 'P/C';
+        } else if (isPickup) {
+          orderLabel = 'P';
+        } else if (isReturn) {
+          orderLabel = 'C';
+        } else if (s.badgeLabel != null) {
+          orderLabel = s.badgeLabel;
+        } else if (s.deliveryOrder != null) {
+          orderLabel = s.deliveryOrder;
+        } else if (firstIsPickup) {
+          orderLabel = idx;
+        } else {
+          orderLabel = s.order != null ? s.order : idx + 1;
+        }
+
+        const iconUrl = makeStopSvg(orderLabel, stColor, isNext, isEndpoint);
+        const iconWidth = isCombinedPC ? 40 : 30;
+        const iconHeight = isCombinedPC ? 28 : 30;
 
         const marker = new google.maps.Marker({
           position: c,
           map,
-          title: s.street || s.address || `Parada #${orderLabel}`,
+          title: isCombinedPC
+            ? `Partida e Chegada (P/C) · ${s.street || s.address || ''}`
+            : isPickup
+              ? `Ponto de Partida (P) · ${s.street || s.address || ''}`
+              : isReturn
+                ? `Ponto de Chegada (C) · ${s.street || s.address || ''}`
+                : s.street || s.address || `Parada #${orderLabel}`,
           opacity: dim ? 0.35 : 1.0,
-          zIndex: isNext ? 100 : 10,
+          zIndex: isCombinedPC || isEndpoint ? 110 : isNext ? 100 : 10,
           icon: {
             url: iconUrl,
-            scaledSize: new google.maps.Size(28, 28),
-            anchor: new google.maps.Point(14, 14)
+            scaledSize: new google.maps.Size(iconWidth, iconHeight),
+            anchor: new google.maps.Point(iconWidth / 2, iconHeight / 2)
           }
         });
 
         marker.addListener('click', () => {
           if (pickRef.current && r.id) pickRef.current(r.id);
-          const tip = P?.stopTooltip ? P.stopTooltip(r, s) : `<b>#${orderLabel} · ${esc(s.street || s.address || '')}</b>`;
+          let tip: string;
+          if (isCombinedPC) {
+            tip = `<b>${esc(r.code || 'Rota')} · Partida &amp; Chegada (P/C)</b><br>${esc(s.street || s.address || '')}`;
+          } else if (P?.stopTooltip) {
+            tip = P.stopTooltip(r, s);
+          } else {
+            tip = `<b>${isEndpoint ? orderLabel : '#' + orderLabel} · ${esc(s.street || s.address || '')}</b>`;
+          }
           infoWindow.setContent(
             `<div style="font-family:system-ui,sans-serif;font-size:12.5px;line-height:1.4;padding:4px 2px;color:#101828;">${tip}</div>`
           );

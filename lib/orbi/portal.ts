@@ -11,7 +11,7 @@ import { M } from './map';
 import { CONFIG, resolveMode } from './config';
 import { toast } from './ui';
 import { enableApi } from './api';
-import { type Check, rel, hhmm, fmtMin, plural, pct, uid, pad2, TERMINAL } from './format';
+import { type Check, rel, hhmm, fmtMin, fmtDurationSec, plural, pct, uid, pad2, TERMINAL } from './format';
 export * from './format';
 
 export const KEY = 'orbi-prototipo-v1';           // mesmo estado do app (protótipo)
@@ -75,14 +75,38 @@ function createPortal() {
   P.drivers = () => P.S.users.filter((u: any) => u.role === 'DRIVER');
   P.admins = () => P.S.users.filter((u: any) => u.role === 'ADMIN');
   P.routeInfo = (r: any) => {
-    const total = r.stops.length;
-    const done = r.stops.filter((s: any) => s.status === 'COMPLETED').length;
-    const skipped = r.stops.filter((s: any) => s.status === 'SKIPPED').length;
-    const cancelled = r.stops.filter((s: any) => s.status === 'CANCELLED').length;
+    const allStops = r.stops || [];
+    const deliveryStops = allStops.filter((s: any) => !s.isPickup && !s.isReturn);
+    const effectiveStops = deliveryStops.length > 0 ? deliveryStops : allStops;
+    const total = effectiveStops.length;
+    const done = effectiveStops.filter((s: any) => s.status === 'COMPLETED').length;
+    const skipped = effectiveStops.filter((s: any) => s.status === 'SKIPPED').length;
+    const cancelled = effectiveStops.filter((s: any) => s.status === 'CANCELLED').length;
     const handled = done + skipped + cancelled;
-    const units = M.pathLength(M.pathThrough([D.DEPOT].concat(r.stops)));
+    const units = M.pathLength(M.pathThrough([D.DEPOT].concat(allStops)));
     const kmv = M.unitsToKm(units);
-    return { total, done, skipped, cancelled, handled, left: total - handled, units, km: kmv, minutes: M.unitsToMin(units) + total * 4, pct: pct(handled, total), cost: kmv * 1.85 + total * 2.5 };
+    const estMin = r.estimatedDurationSeconds ? Math.max(1, Math.round(r.estimatedDurationSeconds / 60)) : M.unitsToMin(units) + total * 4;
+    const estimatedDurationSeconds = r.estimatedDurationSeconds || estMin * 60;
+    const isCompleted = r.status === 'COMPLETED';
+    const completedDurationSeconds = isCompleted
+      ? (r.completedDurationSeconds != null ? Number(r.completedDurationSeconds) : null)
+      : null;
+    const completedMinutes = completedDurationSeconds != null ? Math.max(1, Math.round(completedDurationSeconds / 60)) : null;
+    const completedDurationLabel = completedDurationSeconds != null ? fmtDurationSec(completedDurationSeconds) : '—';
+    const activeSec = (isCompleted && completedDurationSeconds != null && completedDurationSeconds > 0) ? completedDurationSeconds : estimatedDurationSeconds;
+    const fuelLiters = (kmv / 9.5) + ((activeSec / 3600) * 0.85);
+    const fuelCost = fuelLiters * 6.10;
+    const baselineFuelLiters = ((kmv * 1.184) / 9.5) + ((Math.max(estimatedDurationSeconds * 1.22, activeSec * 1.15) / 3600) * 0.85);
+    const fuelSavedLiters = Math.max(0, baselineFuelLiters - fuelLiters);
+    const fuelSavings = fuelSavedLiters * 6.10;
+    const fuelSavingsPct = baselineFuelLiters > 0 ? Math.round((fuelSavedLiters / baselineFuelLiters) * 100) : 0;
+    return {
+      total, done, skipped, cancelled, handled, left: total - handled, units, km: kmv,
+      minutes: estMin, estimatedMinutes: estMin, estimatedDurationSeconds, estimatedDurationLabel: `~${fmtMin(estMin)}`,
+      isCompleted, completedDurationSeconds, completedMinutes, completedDurationLabel,
+      fuelLiters, fuelCost, fuelSavedLiters, fuelSavings, fuelSavingsPct,
+      pct: pct(handled, total), cost: fuelCost + total * 2.5
+    };
   };
   P.nextStop = (r: any) => r.stops.find((s: any) => s.status === 'IN_TRANSIT') || r.stops.find((s: any) => s.status === 'PENDING');
   P.isToday = (r: any) => !r.finishedAt || (Date.now() - Date.parse(r.finishedAt)) < 16 * 3600000;
@@ -197,14 +221,32 @@ function createPortal() {
   };
   P.todayStats = () => {
     const rs = P.S.routes.filter(P.isToday);
-    const st = rs.flatMap((r: any) => r.stops);
+    const st = rs.flatMap((r: any) => {
+      const all = r.stops || [];
+      const deliv = all.filter((s: any) => !s.isPickup && !s.isReturn);
+      return deliv.length > 0 ? deliv : all;
+    });
     const c = (k: string) => st.filter((s: any) => s.status === k).length;
     const reasons: any = {}; st.filter((s: any) => s.reason).forEach((s: any) => { reasons[s.reason] = (reasons[s.reason] || 0) + 1; });
     const hours = new Array(24).fill(0); st.filter((s: any) => s.status === 'COMPLETED' && s.at).forEach((s: any) => { hours[new Date(s.at).getHours()]++; });
-    const kmv = rs.reduce((a: number, r: any) => a + P.routeInfo(r).km, 0);
+    const infos = rs.map((r: any) => P.routeInfo(r));
+    const kmv = infos.reduce((a: number, i: any) => a + i.km, 0);
+    const fuelLiters = infos.reduce((a: number, i: any) => a + (i.fuelLiters || 0), 0);
+    const fuelCost = infos.reduce((a: number, i: any) => a + (i.fuelCost || 0), 0);
+    const fuelSavedLiters = infos.reduce((a: number, i: any) => a + (i.fuelSavedLiters || 0), 0);
+    const fuelSavings = infos.reduce((a: number, i: any) => a + (i.fuelSavings || 0), 0);
+    const baselineLiters = fuelLiters + fuelSavedLiters;
+    const fuelSavingsPct = baselineLiters > 0 ? Math.round((fuelSavedLiters / baselineLiters) * 100) : 0;
+    const estimatedMinutes = infos.reduce((a: number, i: any) => a + (i.estimatedMinutes || 0), 0);
+    const completedSeconds = infos.reduce((a: number, i: any) => a + (i.completedDurationSeconds || 0), 0);
     const started = rs.filter((r: any) => r.startedAt || r.status === 'COMPLETED');
     const onTime = started.filter((r: any) => { const ws = P.windowStart(r); return !ws || !r.startedAt || Date.parse(r.startedAt) <= ws.getTime() + 20 * 60000; }).length;
-    return { routes: rs.length, stops: st.length, delivered: c('COMPLETED'), skipped: c('SKIPPED'), cancelled: c('CANCELLED'), pending: st.filter((s: any) => !TERMINAL.includes(s.status)).length, km: kmv, cost: rs.reduce((a: number, r: any) => a + P.routeInfo(r).cost, 0), reasons, hours, live: rs.filter((r: any) => r.status === 'IN_PROGRESS').length, delayed: rs.filter((r: any) => r.status === 'DELAYED').length, onTimePct: pct(onTime, started.length || 1) };
+    return {
+      routes: rs.length, stops: st.length, delivered: c('COMPLETED'), skipped: c('SKIPPED'), cancelled: c('CANCELLED'), pending: st.filter((s: any) => !TERMINAL.includes(s.status)).length,
+      km: kmv, cost: infos.reduce((a: number, i: any) => a + i.cost, 0),
+      fuelLiters, fuelCost, fuelSavedLiters, fuelSavings, fuelSavingsPct, estimatedMinutes, completedSeconds,
+      reasons, hours, live: rs.filter((r: any) => r.status === 'IN_PROGRESS').length, delayed: rs.filter((r: any) => r.status === 'DELAYED').length, onTimePct: pct(onTime, started.length || 1)
+    };
   };
 
   // -------------------------------------------------------------------------

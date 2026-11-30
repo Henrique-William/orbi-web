@@ -12,7 +12,7 @@ import LiveMap from '@/components/maps/LiveMap';
 import { incidentModal } from '@/components/modals';
 import { useOrbi } from '@/lib/orbi/useOrbi';
 import { useRouter } from 'next/navigation';
-import { num, pct, money, plural, rel, initials, ROUTE_STATUS } from '@/lib/orbi/format';
+import { num, pct, money, fmtMin, plural, rel, initials, ROUTE_STATUS } from '@/lib/orbi/format';
 
 export default function OverviewPage() {
   const P = useOrbi();
@@ -49,10 +49,10 @@ export default function OverviewPage() {
           delta={workDays(h7).length ? successToday - Math.round(succ7) : null} deltaUnit=" p.p." tip={`<b>Entregues ÷ paradas tratadas</b><div>Média dos últimos 7 dias: ${Math.round(succ7)}%</div>`} />
         <Kpi label="Rotas em andamento" color={COLORS.sky} value={<>{t.live}<Of>/{t.routes}</Of></>} sub={t.delayed ? plural(t.delayed, 'atrasada', 'atrasadas') : 'nenhuma atrasada'} href="/live" foot={`${activeDrivers} de ${P.drivers().length} motoristas na operação`} />
         <Kpi label="Ocorrências abertas" color={COLORS.cancel} value={`${occ.length}`} sub={plural(t.skipped + t.cancelled, 'parada com problema', 'paradas com problema')} href="/occurrences" goodUp={false} foot={occ.length ? 'Ver e resolver' : 'Nenhuma pendência'} />
-        <Kpi label="Rotas concluídas hoje" color={COLORS.violet} value={`${P.S.routes.filter((r: any) => P.isToday(r) && r.status === 'COMPLETED').length}`} sub={`de ${t.routes} rotas`} href="/routes" />
+        <Kpi label="Rotas concluídas hoje" color={COLORS.violet} value={`${P.S.routes.filter((r: any) => P.isToday(r) && r.status === 'COMPLETED').length}`} sub={`de ${t.routes} rotas · est. ~${fmtMin(t.estimatedMinutes || 0)}`} href="/routes" />
         <Kpi label="Distância prevista" color={COLORS.teal} value={<>{num(t.km, 1)}<Of> km</Of></>} sub={`média 7d ${num(avg7('km'), 0)} km`} href="/reports" spark={h14.map((d: any) => d.km).concat([t.km])} />
-        <Kpi label="Custo estimado hoje" color={COLORS.skip} value={money(t.cost)} sub={t.delivered ? `${money(t.cost / Math.max(1, t.stops))} por parada` : ''} href="/reports" tip="<b>Estimativa</b><div>km × R$ 1,85 + R$ 2,50 por parada</div>" />
-        <Kpi label="Motoristas" color={COLORS.amber} value={<>{activeDrivers}<Of>/{P.drivers().length}</Of></>} sub="em rota ou escalados" href="/drivers" />
+        <Kpi label="Custo de combustível" color={COLORS.skip} value={money(t.fuelCost || 0)} sub={`${num(t.fuelLiters || 0, 1)} L · custo total ${money(t.cost)}`} href="/reports" tip="<b>Custo de combustível</b><div>Calculado com base na distância viária (9,5 km/L) e na duração da rota / tempo em trânsito (R$ 6,10/L)</div>" />
+        <Kpi label="Economia de combustível" color={COLORS.ok} value={money(t.fuelSavings || 0)} sub={`${num(t.fuelSavedLiters || 0, 1)} L poupados (-${t.fuelSavingsPct || 0}%)`} href="/reports" tip="<b>Economia de combustível</b><div>Redução obtida pela roteirização ALNS e tempo real de execução das rotas finalizadas</div>" />
       </div>
       <div className="grid g-2-1">
         <section className="card"><div className="card-head"><h3>Entregas nos últimos 14 dias</h3><Link className="link" href="/reports">Ver relatório <Icon name="chev" size="xs" /></Link></div>
@@ -68,7 +68,7 @@ export default function OverviewPage() {
           <GeoMap P={P} routes={mapRoutes} className="mini-map" onPick={id => router.push('/routes/' + id)} /></section>
         <section className="card"><div className="card-head"><h3>Rotas de hoje</h3><Link className="link" href="/routes">Todas <Icon name="chev" size="xs" /></Link></div>
           <div className="rlist">{todayRoutes.length ? todayRoutes.map((r: any) => { const inf = P.routeInfo(r); const d = P.user(r.driverId); return (
-            <Link key={r.id} className="rrow" href={'/routes/' + r.id}><HealthDot P={P} r={r} /><span className="rr-main"><b>{r.code}</b><small>{d ? d.name : 'Sem motorista'} · {r.window}</small></span>
+            <Link key={r.id} className="rrow" href={'/routes/' + r.id}><HealthDot P={P} r={r} /><span className="rr-main"><b>{r.code}</b><small>{d ? d.name : 'Sem motorista'} · Est. ~{fmtMin(inf.estimatedMinutes)}{r.status === 'COMPLETED' ? ` · Duração: ${inf.completedDurationLabel}` : ''} · Combustível: {money(inf.fuelCost)} (econ. {money(inf.fuelSavings)})</small></span>
               <span className="rr-flags"><RouteFlags P={P} r={r} /><StatusBadge map={ROUTE_STATUS} st={r.status} /></span><span className="rr-prog"><Progress value={inf.pct} tone={r.status === 'COMPLETED' ? 'green' : ''} /><small>{inf.handled}/{inf.total}</small></span></Link>
           ); }) : <Empty icon="route" title="Nenhuma rota hoje" text="Crie a primeira rota do dia." />}</div></section>
       </div>

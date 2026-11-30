@@ -17,12 +17,13 @@ export default function SettingsPage() {
   const [st, set] = usePageState('config', { tab: 'connection' });
   const TABS: [string, string, string][] = [
     ['connection', 'Conexão com a API', 'link'],
+    ['company', 'Empresa e endereço', 'building'],
     ['team', 'Equipe de gestão', 'users'],
     ['goals', 'Metas operacionais', 'trend'],
     ['data', 'Aparência', 'settings']
   ];
   const tab = TABS.some(t => t[0] === st.tab) ? st.tab : TABS[0][0];
-  const Body = ({ connection: Connection, team: Team, goals: Goals, data: Appearance } as any)[tab];
+  const Body = ({ connection: Connection, company: Company, team: Team, goals: Goals, data: Appearance } as any)[tab];
   return (
     <PageFrame active="settings" title="Configurações" sub={P.S.company.name}>
       <div className="settings">
@@ -56,14 +57,190 @@ function Connection({ P }: { P: any }) {
 }
 
 function Company({ P }: { P: any }) {
-  const co = P.S.company;
-  const [f, setF] = useState({ name: co.name || '', cnpj: co.cnpj || '', phone: co.phone || '', email: co.email || '', depot: co.depot || '' });
-  const FIELDS: [keyof typeof f, string][] = [['name', 'Razão social'], ['cnpj', 'CNPJ'], ['phone', 'Telefone'], ['email', 'E-mail']];
+  const co = P.S.company || {};
+  const [f, setF] = useState({
+    name: co.name || '',
+    cnpj: co.cnpj || '',
+    cep: co.cep || '',
+    street: co.street || '',
+    number: co.number || '',
+    district: co.district || '',
+    city: co.city || '',
+    state: co.state || '',
+    address: co.address || co.depot || '',
+    lat: co.lat ?? -22.9056,
+    lng: co.lng ?? -47.0608
+  });
+  const [query, setQuery] = useState('');
+  const [searching, setSearching] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState('');
+
+  const searchCompanyAddress = async () => {
+    const q = query.trim();
+    if (!q) return;
+    setSearching(true);
+    setMsg('');
+    try {
+      const res = await fetch(`/geocode?q=${encodeURIComponent(q)}`);
+      const data = await res.json();
+      if (data && data.configured && data.success) {
+        const street = data.street || f.street;
+        const number = data.number || f.number;
+        const district = data.district || f.district;
+        const city = data.city || f.city;
+        const state = (data.state || f.state || '').toUpperCase();
+        const cep = data.cep || f.cep;
+        const fullAddr = [
+          street ? `${street}${number ? ', ' + number : ''}` : '',
+          district,
+          city ? `${city}${state ? ' - ' + state : ''}` : '',
+          cep ? `CEP ${cep}` : ''
+        ].filter(Boolean).join(', ') || data.formattedAddress || q;
+
+        setF(prev => ({
+          ...prev,
+          cep,
+          street,
+          number,
+          district,
+          city,
+          state,
+          address: fullAddr,
+          lat: Number(data.lat),
+          lng: Number(data.lng)
+        }));
+      } else {
+        setMsg(data?.errorMessage || 'Endereço não localizado no Google Maps.');
+      }
+    } catch {
+      setMsg('Erro ao consultar o Google Maps.');
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const saveCompany = async () => {
+    setSaving(true);
+    setMsg('');
+    const formattedAddress = [
+      f.street.trim() ? `${f.street.trim()}${f.number.trim() ? ', ' + f.number.trim() : ''}` : '',
+      f.district.trim(),
+      f.city.trim() ? `${f.city.trim()}${f.state.trim() ? ' - ' + f.state.trim().toUpperCase() : ''}` : '',
+      f.cep.trim() ? `CEP ${f.cep.trim()}` : ''
+    ].filter(Boolean).join(', ') || f.address.trim();
+
+    let lat = f.lat;
+    let lng = f.lng;
+    if (formattedAddress) {
+      try {
+        const gRes = await fetch(`/geocode?q=${encodeURIComponent(formattedAddress + ', Brasil')}`);
+        const gData = await gRes.json();
+        if (gData && gData.configured && gData.success) {
+          lat = Number(gData.lat);
+          lng = Number(gData.lng);
+        }
+      } catch { /* mantém coordenadas atuais */ }
+    }
+
+    await P.act.company({
+      name: f.name.trim() || 'Orbi Logística',
+      cnpj: f.cnpj.trim(),
+      cep: f.cep.trim(),
+      street: f.street.trim(),
+      number: f.number.trim(),
+      district: f.district.trim(),
+      city: f.city.trim(),
+      state: f.state.trim().toUpperCase(),
+      address: formattedAddress,
+      depot: formattedAddress,
+      lat,
+      lng
+    });
+    setF(prev => ({ ...prev, address: formattedAddress, lat, lng }));
+    setSaving(false);
+    toast('Endereço da empresa salvo · será usado como padrão nas novas rotas', 'check');
+  };
+
   return (
     <>
-      <div className="form-2">{FIELDS.map(([k, l]) => <div key={k}><label className="lbl">{l}</label><div className="input"><input value={f[k]} onChange={e => setF({ ...f, [k]: e.target.value })} /></div></div>)}</div>
-      <label className="lbl">Centro de distribuição</label><div className="input"><Icon name="pin" size="sm" /><input value={f.depot} onChange={e => setF({ ...f, depot: e.target.value })} /></div>
-      <div className="row end" style={{ marginTop: 14 }}><button className="btn primary" onClick={() => { P.act.company(Object.fromEntries(Object.entries(f).map(([k, v]) => [k, v.trim()]))); toast('Dados da empresa salvos', 'check'); }}>Salvar</button></div>
+      <p className="muted" style={{ marginTop: 0 }}>
+        A empresa vinculada ao seu usuário define o <b>endereço padrão de partida e retorno</b> ao planejar novas rotas.
+      </p>
+      <div className="form-2">
+        <div>
+          <label className="lbl">Razão social / Nome da empresa</label>
+          <div className="input"><Icon name="building" size="sm" /><input value={f.name} onChange={e => setF({ ...f, name: e.target.value })} /></div>
+        </div>
+        <div>
+          <label className="lbl">CNPJ</label>
+          <div className="input"><input value={f.cnpj} placeholder="00.000.000/0001-00" onChange={e => setF({ ...f, cnpj: e.target.value })} /></div>
+        </div>
+      </div>
+
+      <label className="lbl">Buscar endereço da empresa por CEP ou logradouro</label>
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', gap: 8 }}>
+        <div className="input">
+          <Icon name="search" size="sm" />
+          <input
+            placeholder="Ex.: 13012-000 ou Av. Francisco Glicério, 900, Campinas"
+            value={query}
+            onChange={e => setQuery(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); searchCompanyAddress(); } }}
+          />
+        </div>
+        <button className="btn ghost" type="button" onClick={searchCompanyAddress} disabled={searching}>
+          {searching ? <><Icon name="refresh" size="xs spin" /> Buscando…</> : <><Icon name="search" size="sm" /> Buscar</>}
+        </button>
+      </div>
+      {msg && <div className="ferr" style={{ marginTop: 4 }}>{msg}</div>}
+
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 120px 140px', gap: 12 }}>
+        <div>
+          <label className="lbl">Rua / Logradouro</label>
+          <div className="input"><input value={f.street} placeholder="Ex.: Av. Francisco Glicério" onChange={e => setF({ ...f, street: e.target.value })} /></div>
+        </div>
+        <div>
+          <label className="lbl">Número</label>
+          <div className="input"><input value={f.number} placeholder="900" onChange={e => setF({ ...f, number: e.target.value })} /></div>
+        </div>
+        <div>
+          <label className="lbl">CEP</label>
+          <div className="input"><input value={f.cep} placeholder="13012-000" onChange={e => setF({ ...f, cep: e.target.value })} /></div>
+        </div>
+      </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 90px', gap: 12 }}>
+        <div>
+          <label className="lbl">Bairro</label>
+          <div className="input"><input value={f.district} placeholder="Centro" onChange={e => setF({ ...f, district: e.target.value })} /></div>
+        </div>
+        <div>
+          <label className="lbl">Cidade</label>
+          <div className="input"><input value={f.city} placeholder="Campinas" onChange={e => setF({ ...f, city: e.target.value })} /></div>
+        </div>
+        <div>
+          <label className="lbl">UF</label>
+          <div className="input"><input value={f.state} maxLength={2} style={{ textTransform: 'uppercase' }} placeholder="SP" onChange={e => setF({ ...f, state: e.target.value.toUpperCase() })} /></div>
+        </div>
+      </div>
+
+      <label className="lbl">Endereço completo formatado (Ponto de Partida / Retorno)</label>
+      <div className="input">
+        <Icon name="pin" size="sm" />
+        <input value={f.address} onChange={e => setF({ ...f, address: e.target.value })} placeholder="Endereço completo do centro de distribuição / empresa" />
+      </div>
+      {isFinite(f.lat) && isFinite(f.lng) && (
+        <p className="muted small" style={{ marginTop: 6 }}>
+          Coordenadas cadastradas: <code>{Number(f.lat).toFixed(5)}, {Number(f.lng).toFixed(5)}</code>
+        </p>
+      )}
+
+      <div className="row end" style={{ marginTop: 14 }}>
+        <button className="btn primary" onClick={saveCompany} disabled={saving}>
+          {saving ? <><Icon name="refresh" size="xs spin" /> Salvando…</> : <><Icon name="check" size="sm" /> Salvar endereço da empresa</>}
+        </button>
+      </div>
     </>
   );
 }

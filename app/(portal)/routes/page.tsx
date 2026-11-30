@@ -9,7 +9,7 @@ import { Icon } from '@/components/Icon';
 import { HealthDot, RouteFlags, StatusBadge, Progress, Empty, usePageState } from '@/components/common';
 import { useOrbi } from '@/lib/orbi/useOrbi';
 import { downloadCSV, toast } from '@/lib/orbi/ui';
-import { num, money, plural, initials, ROUTE_STATUS } from '@/lib/orbi/format';
+import { num, money, fmtMin, plural, initials, ROUTE_STATUS } from '@/lib/orbi/format';
 
 const ORDER = ['IN_PROGRESS', 'DELAYED', 'CREATED', 'ASSIGNED', 'COMPLETED', 'CANCELLED'];
 const PER = 25;
@@ -26,7 +26,7 @@ export default function RoutesPage() {
     if (!q) return true; const d = P.user(r.driverId);
     return (r.code + ' ' + (d ? d.name : '') + ' ' + r.stops.map((s: any) => P.stopAddr(s) + ' ' + s.recipient).join(' ')).toLowerCase().includes(q);
   });
-  const key: Record<string, (r: any) => any> = { status: r => ORDER.indexOf(r.status) * 10 - P.prioRank(r), code: r => r.code, driver: r => (P.user(r.driverId) || {}).name || 'zz', window: r => r.window, progress: r => P.routeInfo(r).pct, km: r => P.routeInfo(r).km, cost: r => P.routeInfo(r).cost };
+  const key: Record<string, (r: any) => any> = { status: r => ORDER.indexOf(r.status) * 10 - P.prioRank(r), code: r => r.code, driver: r => (P.user(r.driverId) || {}).name || 'zz', window: r => r.window, progress: r => P.routeInfo(r).pct, estimated: r => P.routeInfo(r).estimatedMinutes, duration: r => P.routeInfo(r).completedDurationSeconds ?? -1, km: r => P.routeInfo(r).km, fuelCost: r => P.routeInfo(r).fuelCost, fuelSavings: r => P.routeInfo(r).fuelSavings, cost: r => P.routeInfo(r).cost };
   list.sort((a: any, b: any) => { const x = key[st.sort](a), y = key[st.sort](b); return (x > y ? 1 : x < y ? -1 : 0) * st.dir; });
   const nPages = Math.max(1, Math.ceil(list.length / PER)); const pg = Math.min(st.page, nPages - 1);
   const winLabel = P.API ? 'Criação' : 'Janela';
@@ -34,8 +34,8 @@ export default function RoutesPage() {
     <th key={k} className={st.sort === k ? 'sorted' : ''} style={{ cursor: 'pointer' }} onClick={() => set(st.sort === k ? { dir: st.dir * -1 } : { sort: k, dir: 1 })}>{l}{st.sort === k ? (st.dir > 0 ? ' ▲' : ' ▼') : ''}</th>
   );
   const csv = () => {
-    downloadCSV(`orbi-rotas-${new Date().toISOString().slice(0, 10)}.csv`, [['Rota', 'Status', 'Motorista', winLabel, 'Paradas', 'Tratadas', 'Entregues', 'Puladas', 'Canceladas', 'Km', 'Custo (R$)']].concat(
-      list.map((r: any) => { const i = P.routeInfo(r); return [r.code, ROUTE_STATUS[r.status][0], (P.user(r.driverId) || {}).name || '', r.window, i.total, i.handled, i.done, i.skipped, i.cancelled, num(i.km, 1), num(i.cost, 2)]; })));
+    downloadCSV(`orbi-rotas-${new Date().toISOString().slice(0, 10)}.csv`, [['Rota', 'Status', 'Motorista', winLabel, 'Paradas', 'Tratadas', 'Entregues', 'Puladas', 'Canceladas', 'Tempo Estimado', 'Duração Final', 'Km', 'Custo Combustível (R$)', 'Economia Combustível (R$)', 'Custo Total (R$)']].concat(
+      list.map((r: any) => { const i = P.routeInfo(r); return [r.code, ROUTE_STATUS[r.status][0], (P.user(r.driverId) || {}).name || '', r.window, i.total, i.handled, i.done, i.skipped, i.cancelled, `~${fmtMin(i.estimatedMinutes)}`, r.status === 'COMPLETED' ? i.completedDurationLabel : '—', num(i.km, 1), num(i.fuelCost, 2), num(i.fuelSavings, 2), num(i.cost, 2)]; })));
     toast('Planilha CSV gerada', 'download');
   };
 
@@ -52,7 +52,7 @@ export default function RoutesPage() {
       <div className="chips">{CHIPS.map(x => <button key={x[0]} className={`chip ${st.st === x[0] ? 'on' : ''}`} onClick={() => set({ st: x[0], page: 0 })}>{x[1]} <em>{base.filter((r: any) => match(r, x[0])).length}</em></button>)}</div>
       <section className="card pad0">{list.length ? <>
         <table className="tbl">
-          <thead><tr><th />{th('code', 'Rota')}{th('status', 'Status')}{th('driver', 'Motorista')}{th('window', winLabel)}{th('progress', 'Progresso')}{th('km', 'Distância')}{th('cost', 'Custo')}<th /></tr></thead>
+          <thead><tr><th />{th('code', 'Rota')}{th('status', 'Status')}{th('driver', 'Motorista')}{th('window', winLabel)}{th('progress', 'Progresso')}{th('estimated', 'Estimativa')}{th('duration', 'Duração')}{th('km', 'Distância')}{th('fuelCost', 'Combustível')}{th('fuelSavings', 'Economia')}<th /></tr></thead>
           <tbody>{list.slice(pg * PER, pg * PER + PER).map((r: any) => {
             const inf = P.routeInfo(r); const d = P.user(r.driverId); const go = () => router.push('/routes/' + r.id);
             return (
@@ -63,8 +63,11 @@ export default function RoutesPage() {
                 <td data-l="Motorista">{d ? <span className="who"><span className="avatar xs">{initials(d.name)}</span>{d.name}</span> : <span className="muted">—</span>}</td>
                 <td data-l={winLabel}>{r.window}</td>
                 <td data-l="Progresso"><span className="prog-cell"><Progress value={inf.pct} tone={r.status === 'COMPLETED' ? 'green' : ''} /><small>{inf.handled}/{inf.total}</small></span></td>
+                <td data-l="Estimativa">~{fmtMin(inf.estimatedMinutes)}</td>
+                <td data-l="Duração">{r.status === 'COMPLETED' ? <b>{inf.completedDurationLabel}</b> : <span className="muted">—</span>}</td>
                 <td data-l="Distância">{num(inf.km, 1)} km</td>
-                <td data-l="Custo">{money(inf.cost)}</td>
+                <td data-l="Combustível">{money(inf.fuelCost)}</td>
+                <td data-l="Economia"><span className="txt-green">{money(inf.fuelSavings)}</span> <small className="muted">(-{inf.fuelSavingsPct}%)</small></td>
                 <td className="chev"><Icon name="chev" size="sm" /></td>
               </tr>
             );

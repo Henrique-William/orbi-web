@@ -20,6 +20,19 @@ export const num = (v: any, d?: number) => Number(v).toLocaleString('pt-BR', { m
 export const money = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 export const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
 export const fmtMin = (m: number) => (m >= 60 ? `${Math.floor(m / 60)}h${String(Math.round(m % 60)).padStart(2, '0')}` : `${Math.round(m)} min`);
+export const fmtDurationSec = (sec?: number | null) => {
+  if (sec == null || !isFinite(sec) || sec < 0) return '—';
+  const s = Math.round(sec);
+  if (s < 60) return `${s} s`;
+  if (s < 3600) {
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    return rem > 0 ? `${m} min ${rem} s` : `${m} min`;
+  }
+  const h = Math.floor(s / 3600);
+  const m = Math.round((s % 3600) / 60);
+  return m > 0 ? `${h}h ${m} min` : `${h}h`;
+};
 export const plural = (n: number, a: string, b: string) => `${n} ${n === 1 ? a : b}`;
 export const uid = (p: string) => p + Math.random().toString(36).slice(2, 8);
 export const pad2 = (n: number) => String(n).padStart(2, '0');

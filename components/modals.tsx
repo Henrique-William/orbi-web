@@ -18,7 +18,12 @@ const PLATE = /^[A-Z]{3}-?\d[A-Z0-9]\d{2}$/i;
 // Parada (relato do motorista, comprovante e comentários)
 // ---------------------------------------------------------------------------
 export function stopModal(r: any, s: any) {
-  openModal(`${r.code} · Parada #${pad2(r.stops.indexOf(s) + 1)}`, close => <StopBody rid={r.id} sid={s.id} close={close} />, { wide: true });
+  const titleLabel = s.isPickup
+    ? 'Ponto de Partida (P) · Retirada'
+    : s.isReturn
+      ? 'Ponto de Chegada (C) · Retorno'
+      : `Parada #${pad2(s.deliveryOrder ?? (r.stops.indexOf(s) + 1))}`;
+  openModal(`${r.code} · ${titleLabel}`, close => <StopBody rid={r.id} sid={s.id} close={close} />, { wide: true });
 }
 function StopBody({ rid, sid, close }: { rid: string; sid: string; close: () => void }) {
   const P = useOrbi();
@@ -175,44 +180,281 @@ function AssignBody({ rid, close }: { rid: string; close: () => void }) {
 }
 
 // ---------------------------------------------------------------------------
-// Novo motorista (demonstração)
+// Novo motorista (Orbi API + Modo Demonstração · Brand Book 2026 Minimal Edition)
 // ---------------------------------------------------------------------------
-export function newDriverModal(P: any, router: any) {
-  openModal('Novo motorista', close => <NewDriverBody close={close} router={router} />);
+export function newDriverModal(P: any, router: any, onCreated?: (d: any) => void) {
+  openModal('Cadastrar novo motorista', close => <NewDriverBody close={close} router={router} onCreated={onCreated} />, { wide: true });
 }
-function NewDriverBody({ close, router }: { close: () => void; router: any }) {
+function NewDriverBody({ close, router, onCreated }: { close: () => void; router: any; onCreated?: (d: any) => void }) {
   const P = useOrbi();
   const fi = P.S.company.fleetInsurance || {};
   const [own, setOwn] = useState('COMPANY');
-  const [f, setF] = useState<Record<string, string>>({ name: '', email: '', phone: '', cnh: '', model: '', plate: '' });
+  const [f, setF] = useState<Record<string, string>>({
+    name: '',
+    email: '',
+    phone: '',
+    cnh: '',
+    password: '',
+    model: '',
+    plate: ''
+  });
   const [err, setErr] = useState<Record<string, string>>({});
-  const FIELDS: [string, string, string][] = [['name', 'Nome completo', 'text'], ['email', 'E-mail de acesso ao app', 'email'], ['phone', 'Telefone', 'tel'], ['cnh', 'CNH', 'text'], ['model', 'Modelo do veículo', 'text'], ['plate', 'Placa', 'text']];
-  const save = () => {
-    const v = (k: string) => (f[k] || '').trim(); const e: Record<string, string> = {};
-    if (v('name').length < 3) e.name = 'Informe o nome';
-    if (!EMAIL.test(v('email'))) e.email = 'E-mail inválido'; else if (P.S.users.some((u: any) => u.email.toLowerCase() === v('email').toLowerCase())) e.email = 'E-mail já cadastrado';
-    if (v('phone').replace(/\D/g, '').length < 10) e.phone = 'Telefone inválido';
-    if (v('cnh').replace(/\D/g, '').length < 9) e.cnh = 'CNH inválida';
-    if (!v('model')) e.model = 'Informe o modelo';
-    if (!PLATE.test(v('plate'))) e.plate = 'Placa inválida';
-    setErr(e); if (Object.keys(e).length) return;
-    const plate = v('plate').toUpperCase();
-    const u = P.act.createDriver({ name: v('name'), email: v('email'), password: 'orbi123', phone: v('phone'), cnh: v('cnh'), vehicle: `${v('model')} · ${plate}`, vehicleInfo: { ownership: own, model: v('model'), plate, company: own === 'COMPANY' ? { ...fi } : { insurer: '', policy: '', phone: '' }, personal: { insurer: '', policy: '', phone: '' } } });
-    close(); toast(`${u.name} cadastrado · senha inicial orbi123`, 'check'); router.push('/drivers/' + u.id);
+  const [saving, setSaving] = useState(false);
+  const [apiError, setApiError] = useState('');
+
+  const formatPhone = (raw: string) => {
+    const d = raw.replace(/\D/g, '').slice(0, 11);
+    if (d.length <= 2) return d;
+    if (d.length <= 6) return `(${d.slice(0, 2)}) ${d.slice(2)}`;
+    if (d.length <= 10) return `(${d.slice(0, 2)}) ${d.slice(2, 6)}-${d.slice(6)}`;
+    return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
   };
+
+  const save = async () => {
+    const v = (k: string) => (f[k] || '').trim();
+    const e: Record<string, string> = {};
+    if (v('name').length < 3) e.name = 'Informe o nome completo';
+    if (!EMAIL.test(v('email'))) e.email = 'E-mail inválido';
+    else if (P.S.users.some((u: any) => String(u.email || '').toLowerCase() === v('email').toLowerCase())) {
+      e.email = 'E-mail já cadastrado';
+    }
+    if (v('phone').replace(/\D/g, '').length < 10) e.phone = 'Informe DDD + número';
+    if (v('cnh').replace(/\D/g, '').length < 9) e.cnh = 'CNH deve ter 9 a 11 dígitos';
+    const pwd = v('password');
+    if (!pwd || pwd.length < 6) {
+      e.password = 'Informe uma senha com pelo menos 6 caracteres';
+    }
+    if (v('plate') && !PLATE.test(v('plate'))) {
+      e.plate = 'Placa inválida (ex.: ABC1D23)';
+    }
+
+    setErr(e);
+    setApiError('');
+    if (Object.keys(e).length) return;
+
+    const plate = v('plate').toUpperCase();
+    const model = v('model');
+    const vehicleLabel = model && plate ? `${model} · ${plate}` : model || plate || '—';
+
+    setSaving(true);
+    try {
+      const u = await Promise.resolve(
+        P.act.createDriver({
+          name: v('name'),
+          email: v('email'),
+          password: pwd,
+          phone: v('phone'),
+          cnh: v('cnh').replace(/\D/g, ''),
+          vehicle: vehicleLabel,
+          vehicleInfo: {
+            ownership: own,
+            model,
+            plate,
+            company: own === 'COMPANY' ? { ...fi } : { insurer: '', policy: '', phone: '' },
+            personal: { insurer: '', policy: '', phone: '' }
+          }
+        })
+      );
+      close();
+      toast(`${u?.name || v('name')} cadastrado com sucesso`, 'check');
+      if (onCreated) {
+        onCreated(u);
+      } else if (u && u.id && router) {
+        router.push('/drivers/' + u.id);
+      }
+    } catch (ex: any) {
+      setApiError(ex?.message || 'Não foi possível cadastrar o motorista na Orbi API.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
-    <>
-      <div className="form-2">{FIELDS.map(([k, l, t]) => (
-        <div key={k}><label className="lbl" htmlFor={k}>{l}</label><div className={`input ${err[k] ? 'err' : ''}`}><input id={k} type={t} value={f[k]} onChange={e => setF({ ...f, [k]: e.target.value })} /></div><div className="ferr">{err[k] || ''}</div></div>
-      ))}</div>
-      <label className="lbl">Propriedade do veículo</label>
-      <div className="seg2">
-        <button className={`opt ${own === 'COMPANY' ? 'on' : ''}`} onClick={() => setOwn('COMPANY')}><b>Da empresa</b><small>Usa o seguro da frota</small></button>
-        <button className={`opt ${own === 'PERSONAL' ? 'on' : ''}`} onClick={() => setOwn('PERSONAL')}><b>Particular</b><small>O motorista cadastra o seguro no app</small></button>
+    <div className="drv-modal">
+      <p className="rc-intro" style={{ marginBottom: 14 }}>
+        Cadastre um motorista na operação. A conta de usuário e o perfil de motorista (<b>ROLE_DRIVER</b>) serão criados
+        automaticamente para acesso imediato ao <b>Orbi App</b>.
+      </p>
+
+      {apiError && (
+        <div className="callout red" style={{ marginBottom: 12 }}>
+          <Icon name="alert" size="sm" />
+          <span>{apiError}</span>
+        </div>
+      )}
+
+      {/* Bloco 1: Identificação & Credencial */}
+      <div className="ep-panel" style={{ marginBottom: 14 }}>
+        <div className="ep-head">
+          <div className="ep-title">
+            <span className="sl-n start">1</span>
+            <b>Identificação &amp; Acesso ao Orbi App</b>
+          </div>
+          <span className="badge blue mono-tag">DRIVER PROFILE</span>
+        </div>
+
+        <div className="form-2">
+          <div>
+            <label className="lbl" htmlFor="drv_name" style={{ marginTop: 0 }}>
+              Nome completo *
+            </label>
+            <div className={`input ${err.name ? 'err' : ''}`}>
+              <Icon name="user" size="sm" />
+              <input
+                id="drv_name"
+                placeholder="Ex.: Carlos Eduardo Silva"
+                value={f.name}
+                onChange={e => setF({ ...f, name: e.target.value })}
+                autoFocus
+              />
+            </div>
+            <div className="ferr">{err.name || ''}</div>
+          </div>
+
+          <div>
+            <label className="lbl" htmlFor="drv_email" style={{ marginTop: 0 }}>
+              E-mail de login no App *
+            </label>
+            <div className={`input ${err.email ? 'err' : ''}`}>
+              <input
+                id="drv_email"
+                type="email"
+                placeholder="motorista@orbi.com"
+                value={f.email}
+                onChange={e => setF({ ...f, email: e.target.value })}
+              />
+            </div>
+            <div className="ferr">{err.email || ''}</div>
+          </div>
+
+          <div>
+            <label className="lbl" htmlFor="drv_phone" style={{ marginTop: 4 }}>
+              Telefone / WhatsApp *
+            </label>
+            <div className={`input ${err.phone ? 'err' : ''}`}>
+              <Icon name="phone" size="sm" />
+              <input
+                id="drv_phone"
+                type="tel"
+                className="mono-tag"
+                placeholder="(19) 99999-0000"
+                value={f.phone}
+                onChange={e => setF({ ...f, phone: formatPhone(e.target.value) })}
+              />
+            </div>
+            <div className="ferr">{err.phone || ''}</div>
+          </div>
+
+          <div>
+            <label className="lbl" htmlFor="drv_cnh" style={{ marginTop: 4 }}>
+              Número da CNH *
+            </label>
+            <div className={`input ${err.cnh ? 'err' : ''}`}>
+              <input
+                id="drv_cnh"
+                className="mono-tag"
+                placeholder="00000000000"
+                maxLength={11}
+                value={f.cnh}
+                onChange={e => setF({ ...f, cnh: e.target.value.replace(/\D/g, '').slice(0, 11) })}
+              />
+            </div>
+            <div className="ferr">{err.cnh || ''}</div>
+          </div>
+        </div>
+
+        <div>
+          <label className="lbl" htmlFor="drv_password" style={{ marginTop: 4 }}>
+            Senha inicial de acesso ao Orbi App *
+          </label>
+          <div className={`input ${err.password ? 'err' : ''}`}>
+            <input
+              id="drv_password"
+              type="text"
+              className="mono-tag"
+              placeholder="Digite a senha de acesso do motorista (mín. 6 caracteres)"
+              value={f.password}
+              onChange={e => setF({ ...f, password: e.target.value })}
+            />
+          </div>
+          <div className="ferr">{err.password || ''}</div>
+        </div>
       </div>
-      {own === 'COMPANY' && <p className="muted small">Seguro da frota: {fi.insurer || 'não configurado'} · {fi.phone || ''}. Altere em Configurações → Frota.</p>}
-      <div className="row end" style={{ marginTop: 12 }}><button className="btn primary" onClick={save}>Cadastrar motorista</button></div>
-    </>
+
+      {/* Bloco 2: Veículo (Opcional) */}
+      <div className="ep-panel" style={{ marginBottom: 14 }}>
+        <div className="ep-head">
+          <div className="ep-title">
+            <span className="sl-n end">2</span>
+            <b>Veículo Vinculado</b>
+            <span className="muted small">(opcional)</span>
+          </div>
+        </div>
+
+        <div className="form-2">
+          <div>
+            <label className="lbl" htmlFor="drv_model" style={{ marginTop: 0 }}>
+              Modelo do veículo
+            </label>
+            <div className="input">
+              <Icon name="truck" size="sm" />
+              <input
+                id="drv_model"
+                placeholder="Ex.: Fiat Fiorino 1.4"
+                value={f.model}
+                onChange={e => setF({ ...f, model: e.target.value })}
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="lbl" htmlFor="drv_plate" style={{ marginTop: 0 }}>
+              Placa
+            </label>
+            <div className={`input ${err.plate ? 'err' : ''}`}>
+              <input
+                id="drv_plate"
+                className="mono-tag"
+                placeholder="ABC1D23"
+                maxLength={8}
+                style={{ textTransform: 'uppercase' }}
+                value={f.plate}
+                onChange={e => setF({ ...f, plate: e.target.value.toUpperCase() })}
+              />
+            </div>
+            <div className="ferr">{err.plate || ''}</div>
+          </div>
+        </div>
+
+        <div className="seg2" style={{ marginTop: 4 }}>
+          <button type="button" className={`opt ${own === 'COMPANY' ? 'on' : ''}`} onClick={() => setOwn('COMPANY')}>
+            <b>Frota da empresa</b>
+            <small>Veículo corporativo</small>
+          </button>
+          <button type="button" className={`opt ${own === 'PERSONAL' ? 'on' : ''}`} onClick={() => setOwn('PERSONAL')}>
+            <b>Particular / Agregado</b>
+            <small>Veículo próprio do motorista</small>
+          </button>
+        </div>
+      </div>
+
+      <div className="row end wrap" style={{ gap: 10 }}>
+        <button type="button" className="btn ghost" onClick={close} disabled={saving}>
+          Cancelar
+        </button>
+        <button type="button" className="btn primary" onClick={save} disabled={saving}>
+          {saving ? (
+            <>
+              <Icon name="refresh" size="sm spin" /> Cadastrando motorista…
+            </>
+          ) : (
+            <>
+              <Icon name="check" size="sm" /> Cadastrar motorista
+            </>
+          )}
+        </button>
+      </div>
+    </div>
   );
 }
 

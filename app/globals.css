@@ -467,6 +467,70 @@ kbd { font: 500 11px/1 var(--mono); padding: 3px 5px; border-radius: 4px; border
 .sl:first-child { border-top: 0; }
 .sl-n { width: 22px; height: 22px; border-radius: 50%; background: var(--neutral-bg); color: var(--ink-2); border: 1px solid var(--line); display: grid; place-items: center; font-weight: 600; font-size: 11px; flex: none; }
 .sl-main { flex: 1; min-width: 0; } .sl-main b { display: block; font-size: 13.5px; font-weight: 600; } .sl-main small { color: var(--muted); display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sl.endpoint-sl { background: var(--card-2); }
+.sl-n.start { background: #2557D6; color: #ffffff; border-color: #2557D6; font-family: "JetBrains Mono", monospace; font-weight: 700; }
+.sl-n.end { background: #0A0A0A; color: #ffffff; border-color: #0A0A0A; font-family: "JetBrains Mono", monospace; font-weight: 700; }
+.sl-n.pc { width: auto; min-width: 34px; padding: 0 7px; border-radius: 999px; background: #0A0A0A; color: #ffffff; border: 1.5px solid #2557D6; font-family: "JetBrains Mono", monospace; font-weight: 700; font-size: 10.5px; }
+.mono-tag { font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; font-size: 11.5px; }
+
+/* ---------- Brand Book Visual Elements: Nova Rota, Importação & Modal de Confirmação ---------- */
+.nr-metrics-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--card-2); margin-bottom: 14px; overflow: hidden; }
+.nr-metric { padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; border-left: 1px solid var(--line); }
+.nr-metric:first-child { border-left: 0; }
+.nr-metric span { font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.nr-metric b { font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; font-size: 16px; font-weight: 700; color: var(--ink); }
+
+.nr-import-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 9px 12px; border: 1px dashed var(--line); border-radius: var(--radius-sm); background: var(--card-2); margin-bottom: 12px; transition: border-color .15s, background .15s; }
+.nr-import-row.drag-over { border-color: var(--primary); background: var(--primary-soft); }
+.nr-import-info { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--ink-2); }
+.nr-import-info code { font-family: "JetBrains Mono", monospace; font-size: 11px; padding: 2px 6px; border-radius: 4px; background: var(--card); border: 1px solid var(--line); color: var(--ink); }
+
+.rc-intro { font-size: 13.5px; line-height: 1.55; color: var(--ink-2); margin: 0 0 14px; }
+.rc-kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+.rc-kpi-box { border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--card-2); padding: 10px 12px; display: flex; flex-direction: column; gap: 3px; }
+.rc-kpi-box span { font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.rc-kpi-box b { font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; font-size: 18px; font-weight: 700; color: var(--ink); }
+.rc-kpi-box small { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.rc-ep-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+.rc-ep-card { border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--card); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; position: relative; }
+.rc-ep-card.pickup { border-left: 3px solid #2557D6; }
+.rc-ep-card.return { border-left: 3px solid #0A0A0A; }
+.rc-ep-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.rc-ep-title { display: inline-flex; align-items: center; gap: 7px; font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--ink); }
+.rc-ep-addr { font-size: 13px; font-weight: 600; color: var(--ink); line-height: 1.4; }
+.rc-ep-meta { font-family: "JetBrains Mono", monospace; font-size: 11px; color: var(--muted); display: flex; align-items: center; justify-content: space-between; gap: 6px; padding-top: 6px; border-top: 1px solid var(--line-2); }
+
+.rc-stops-panel { border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; margin-bottom: 14px; background: var(--card); }
+.rc-stops-head { display: flex; align-items: center; justify-content: space-between; padding: 9px 12px; background: var(--card-2); border-bottom: 1px solid var(--line); font-size: 12px; font-weight: 600; color: var(--ink-2); }
+.rc-stops-list { max-height: 165px; overflow-y: auto; display: flex; flex-direction: column; }
+.rc-stop-row { display: flex; align-items: center; gap: 10px; padding: 7px 12px; border-top: 1px solid var(--line-2); font-size: 12.5px; }
+.rc-stop-row:first-child { border-top: 0; }
+.rc-stop-row b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--ink); }
+.rc-stop-row code { font-family: "JetBrains Mono", monospace; font-size: 11px; color: var(--muted); }
+@media (max-width: 680px) {
+  .rc-kpi-grid { grid-template-columns: repeat(2, 1fr); }
+  .rc-ep-grid { grid-template-columns: 1fr; }
+}
+
+/* ---------- Ponto de Partida e Retorno + Toggle Button ---------- */
+.ep-panel { border: 1px solid var(--line); border-radius: var(--radius); background: var(--card-2); padding: 14px 16px; margin-bottom: 18px; display: flex; flex-direction: column; gap: 12px; }
+.ep-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.ep-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ep-title b { font-size: 13.5px; font-weight: 600; color: var(--ink); }
+.toggle-btn { display: inline-flex; align-items: center; gap: 9px; padding: 5px 10px 5px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); color: var(--ink-2); font-size: 12.5px; font-weight: 500; cursor: pointer; transition: border-color .15s, background .15s, color .15s; user-select: none; }
+.toggle-btn:hover { border-color: var(--faint); }
+.toggle-btn.on { border-color: var(--primary-line); background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+.toggle-track { width: 32px; height: 18px; border-radius: 999px; background: var(--line); position: relative; transition: background .18s; flex: none; }
+.toggle-btn.on .toggle-track { background: var(--primary); }
+.toggle-thumb { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .2); transition: transform .18s cubic-bezier(.4, 0, .2, 1); }
+.toggle-btn.on .toggle-thumb { transform: translateX(14px); }
+.ep-box { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 11px 12px; display: flex; flex-direction: column; gap: 8px; transition: border-color .15s, box-shadow .15s; }
+.ep-box.active-target { border-color: var(--primary); box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 16%, transparent); }
+.ep-box-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.ep-label { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+.ep-actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ep-split-grid { display: grid; grid-template-columns: 1fr; gap: 10px; }
 .compare { display: grid; grid-template-columns: 1fr 1fr; margin-bottom: 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; }
 .compare > div { padding: 10px 12px; }
 .compare > div + div { border-left: 1px solid var(--line); }
