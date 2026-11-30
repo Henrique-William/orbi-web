@@ -249,15 +249,73 @@ function NewRouteApi({ P }: { P: any }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const [suggestions, setSuggestions] = useState<any[] | null>(null);
-  const [locating, setLocating] = useState(false);
   const [creating, setCreating] = useState(false);
   const [importing, setImporting] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [errors, setErrors] = useState<FormErrors>({});
 
   const mapRef = useRef<{ map: any; L: any; temp?: any } | null>(null);
-  const numberInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const liveReqRef = useRef<{ main: number; start: number; end: number }>({ main: 0, start: 0, end: 0 });
+
+  // Sugestões de endereço em tempo real (debounce) via /geocode
+  const fetchLiveSuggestions = async (
+    key: 'main' | 'start' | 'end',
+    q: string,
+    apply: (list: any[] | null) => void
+  ) => {
+    const reqId = ++liveReqRef.current[key];
+    try {
+      const res = await fetch(`/geocode?q=${encodeURIComponent(q)}`);
+      const data = await res.json();
+      if (reqId !== liveReqRef.current[key]) return;
+      if (!data || !data.success) {
+        apply(null);
+        return;
+      }
+      const list = data.allResults && data.allResults.length ? data.allResults : [data];
+      apply(list);
+    } catch {
+      if (reqId === liveReqRef.current[key]) apply(null);
+    }
+  };
+
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (q.length < 3) {
+      liveReqRef.current.main++;
+      setSuggestions(null);
+      return;
+    }
+    const t = setTimeout(() => fetchLiveSuggestions('main', q, setSuggestions), 350);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchQuery]);
+
+  useEffect(() => {
+    const q = startText.trim();
+    if (q.length < 3 || (draft.startPoint && draft.startPoint.address === q)) {
+      liveReqRef.current.start++;
+      setStartSuggestions(null);
+      return;
+    }
+    const t = setTimeout(() => fetchLiveSuggestions('start', q, setStartSuggestions), 350);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [startText]);
+
+  useEffect(() => {
+    if (!draft.separateReturn) return;
+    const q = endText.trim();
+    if (q.length < 3 || (draft.endPoint && draft.endPoint.address === q)) {
+      liveReqRef.current.end++;
+      setEndSuggestions(null);
+      return;
+    }
+    const t = setTimeout(() => fetchLiveSuggestions('end', q, setEndSuggestions), 350);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [endText]);
 
   const effectiveStart = draft.startPoint;
   const effectiveEnd = draft.separateReturn ? draft.endPoint : draft.startPoint;
@@ -763,30 +821,11 @@ function NewRouteApi({ P }: { P: any }) {
 
   const clearAll = () => {
     setSearchQuery('');
-    setDraft(prev => ({
-      ...prev,
-      cep: '',
-      street: '',
-      number: '',
-      district: '',
-      city: '',
-      state: '',
-      email: '',
-      chosen: null
-    }));
+    setSuggestions(null);
     setErrors(prev => ({
       ...prev,
-      search: undefined,
-      cep: undefined,
-      street: undefined,
-      number: undefined,
-      district: undefined,
-      city: undefined,
-      state: undefined,
-      chosen: undefined,
-      email: undefined
+      search: undefined
     }));
-    setSuggestions(null);
     drawTemp(null);
   };
 
@@ -795,34 +834,37 @@ function NewRouteApi({ P }: { P: any }) {
     const houseNumber = item.number || extractedNum || '';
     const c = { lat: Number(item.lat), lng: Number(item.lng) };
 
+    const fullAddress =
+      item.formattedAddress ||
+      [
+        item.street ? `${item.street}${houseNumber ? ', ' + houseNumber : ''}` : '',
+        item.district || '',
+        item.city ? `${item.city}${item.state ? ' - ' + item.state : ''}` : '',
+        item.cep ? `CEP ${item.cep}` : ''
+      ]
+        .filter(Boolean)
+        .join(', ') ||
+      `${c.lat.toFixed(5)}, ${c.lng.toFixed(5)}`;
+
     setDraft(prev => ({
       ...prev,
-      street: item.street || prev.street,
-      number: houseNumber || prev.number,
-      district: item.district || prev.district,
-      city: item.city || prev.city,
-      state: (item.state || prev.state || '').toUpperCase(),
-      cep: item.cep || prev.cep,
-      chosen: c
+      stops: prev.stops.concat([
+        {
+          address: fullAddress,
+          lat: c.lat,
+          lng: c.lng,
+          email: ''
+        }
+      ]),
+      chosen: null
     }));
 
-    setErrors(prev => ({
-      ...prev,
-      search: undefined,
-      street: item.street ? undefined : prev.street,
-      number: houseNumber ? undefined : prev.number,
-      district: item.district ? undefined : prev.district,
-      city: item.city ? undefined : prev.city,
-      state: item.state ? undefined : prev.state,
-      chosen: undefined
-    }));
-
-    drawTemp(c);
-    centerMap(c.lat, c.lng, 18);
+    setErrors(prev => ({ ...prev, search: undefined }));
+    setSearchQuery('');
     setSuggestions(null);
-    if (!houseNumber) {
-      setTimeout(() => numberInputRef.current?.focus(), 100);
-    }
+    drawTemp(null);
+    centerMap(c.lat, c.lng, 16);
+    toast('Parada adicionada à rota', 'check');
   };
 
   const handleSearch = async () => {
@@ -858,37 +900,39 @@ function NewRouteApi({ P }: { P: any }) {
       const numVal = gData.number || extractedNum || '';
       const c = { lat: Number(gData.lat), lng: Number(gData.lng) };
 
-      setDraft(prev => ({
-        ...prev,
-        street: gData.street || prev.street,
-        number: numVal,
-        district: gData.district || prev.district,
-        city: gData.city || prev.city,
-        state: (gData.state || prev.state || '').toUpperCase(),
-        cep: gData.cep || prev.cep,
-        chosen: c
-      }));
-
-      setErrors(prev => ({
-        ...prev,
-        search: undefined,
-        street: gData.street ? undefined : prev.street,
-        number: numVal ? undefined : prev.number,
-        district: gData.district ? undefined : prev.district,
-        city: gData.city ? undefined : prev.city,
-        state: gData.state ? undefined : prev.state,
-        chosen: undefined
-      }));
-
-      drawTemp(c);
-      centerMap(c.lat, c.lng, 18);
-
       if (gData.allResults && gData.allResults.length > 1) {
         setSuggestions(gData.allResults);
-      }
+        centerMap(c.lat, c.lng, 16);
+      } else {
+        const fullAddress =
+          gData.formattedAddress ||
+          [
+            gData.street ? `${gData.street}${numVal ? ', ' + numVal : ''}` : '',
+            gData.district || '',
+            gData.city ? `${gData.city}${gData.state ? ' - ' + gData.state : ''}` : '',
+            gData.cep ? `CEP ${gData.cep}` : ''
+          ]
+            .filter(Boolean)
+            .join(', ') ||
+          q;
 
-      if (!numVal) {
-        setTimeout(() => numberInputRef.current?.focus(), 100);
+        setDraft(prev => ({
+          ...prev,
+          stops: prev.stops.concat([
+            {
+              address: fullAddress,
+              lat: c.lat,
+              lng: c.lng,
+              email: ''
+            }
+          ]),
+          chosen: null
+        }));
+        setSearchQuery('');
+        setSuggestions(null);
+        drawTemp(null);
+        centerMap(c.lat, c.lng, 16);
+        toast('Parada adicionada à rota', 'check');
       }
     } catch {
       setErrors(prev => ({ ...prev, search: 'Erro ao consultar o Google Maps.' }));
@@ -908,6 +952,7 @@ function NewRouteApi({ P }: { P: any }) {
         const data = await res.json();
         if (data && data.success) {
           addrLabel =
+            data.formattedAddress ||
             [
               data.street ? `${data.street}${data.number ? ', ' + data.number : ''}` : '',
               data.district || '',
@@ -916,7 +961,6 @@ function NewRouteApi({ P }: { P: any }) {
             ]
               .filter(Boolean)
               .join(', ') ||
-            data.formattedAddress ||
             addrLabel;
         }
       } catch {
@@ -943,152 +987,41 @@ function NewRouteApi({ P }: { P: any }) {
       return;
     }
 
-    setDraft(prev => ({ ...prev, chosen: c }));
-    setErrors(prev => ({ ...prev, chosen: undefined }));
-    drawTemp(c);
-
+    let addrLabel = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
     try {
       const res = await fetch(`/geocode?lat=${lat}&lng=${lng}`);
       const data = await res.json();
       if (data && data.success) {
-        setDraft(prev => ({
-          ...prev,
-          chosen: c,
-          street: data.street || prev.street,
-          number: data.number || prev.number,
-          district: data.district || prev.district,
-          city: data.city || prev.city,
-          state: (data.state || prev.state || '').toUpperCase(),
-          cep: data.cep || prev.cep
-        }));
+        addrLabel =
+          data.formattedAddress ||
+          [
+            data.street ? `${data.street}${data.number ? ', ' + data.number : ''}` : '',
+            data.district || '',
+            data.city ? `${data.city}${data.state ? ' - ' + data.state.toUpperCase() : ''}` : '',
+            data.cep ? `CEP ${data.cep}` : ''
+          ]
+            .filter(Boolean)
+            .join(', ') ||
+          addrLabel;
       }
     } catch {
       /* ignora */
     }
-  };
-
-  const locateAddress = async (overrideNumber?: string) => {
-    const street = draft.street.trim();
-    const numVal = (overrideNumber !== undefined ? overrideNumber : draft.number).trim();
-    const district = draft.district.trim();
-    const city = draft.city.trim();
-    const state = draft.state.trim();
-    const cep = draft.cep.trim();
-
-    if (!street || !city) {
-      setErrors(prev => ({ ...prev, chosen: 'Preencha Rua e Cidade.' }));
-      return null;
-    }
-
-    setLocating(true);
-    setErrors(prev => ({ ...prev, chosen: undefined }));
-
-    const query = [street + (numVal ? `, ${numVal}` : ''), district, `${city}${state ? ' - ' + state : ''}`, cep, 'Brasil']
-      .filter(Boolean)
-      .join(', ');
-
-    try {
-      const gRes = await fetch(`/geocode?q=${encodeURIComponent(query)}`);
-      const gData = await gRes.json();
-      if (gData && gData.configured && gData.success) {
-        const c = { lat: Number(gData.lat), lng: Number(gData.lng) };
-        setDraft(prev => ({
-          ...prev,
-          chosen: c,
-          cep: prev.cep || gData.cep || ''
-        }));
-        drawTemp(c);
-        centerMap(c.lat, c.lng, 18);
-        return c;
-      } else {
-        setErrors(prev => ({ ...prev, chosen: 'Não localizado. Clique no mapa.' }));
-      }
-    } catch {
-      setErrors(prev => ({ ...prev, chosen: 'Falha ao localizar. Clique no mapa.' }));
-    } finally {
-      setLocating(false);
-    }
-    return null;
-  };
-
-  const add = async () => {
-    const street = draft.street.trim();
-    const number = draft.number.trim();
-    const district = draft.district.trim();
-    const city = draft.city.trim();
-    const state = draft.state.trim().toUpperCase();
-    const cep = draft.cep.trim();
-    const email = draft.email.trim();
-
-    const newErrors: FormErrors = {};
-    if (!street) newErrors.street = 'Obrigatório';
-    if (!number) newErrors.number = 'Obrigatório';
-    if (!district) newErrors.district = 'Obrigatório';
-    if (!city) newErrors.city = 'Obrigatório';
-    if (!state) newErrors.state = 'UF';
-    if (email && !EMAIL.test(email)) newErrors.email = 'E-mail inválido';
-
-    if (Object.keys(newErrors).length > 0) {
-      setErrors(prev => ({ ...prev, ...newErrors }));
-      return;
-    }
-
-    let chosen = draft.chosen;
-    const fullQuery = [`${street}, ${number}`, district, `${city} - ${state}`, cep, 'Brasil'].filter(Boolean).join(', ');
-
-    try {
-      const gRes = await fetch(`/geocode?q=${encodeURIComponent(fullQuery)}`);
-      const gData = await gRes.json();
-      if (gData && gData.configured && gData.success) {
-        chosen = { lat: Number(gData.lat), lng: Number(gData.lng) };
-      }
-    } catch {
-      /* mantém chosen */
-    }
-
-    if (!chosen) {
-      setErrors(prev => ({ ...prev, chosen: 'Marque o ponto no mapa.' }));
-      return;
-    }
-
-    const fullAddress = [`${street}, ${number}`, district, `${city} - ${state}`, cep ? `CEP ${cep}` : '']
-      .filter(Boolean)
-      .join(', ');
 
     setDraft(prev => ({
       ...prev,
       stops: prev.stops.concat([
         {
-          address: fullAddress,
-          lat: chosen!.lat,
-          lng: chosen!.lng,
-          email
+          address: addrLabel,
+          lat,
+          lng,
+          email: ''
         }
       ]),
-      chosen: null,
-      cep: '',
-      street: '',
-      number: '',
-      district: '',
-      city: '',
-      state: '',
-      email: ''
+      chosen: null
     }));
-    setSearchQuery('');
-    setErrors(prev => ({
-      ...prev,
-      search: undefined,
-      cep: undefined,
-      street: undefined,
-      number: undefined,
-      district: undefined,
-      city: undefined,
-      state: undefined,
-      chosen: undefined,
-      email: undefined
-    }));
-    setSuggestions(null);
     drawTemp(null);
+    toast('Parada adicionada pelo mapa', 'pin');
   };
 
   const move = (i: number) => {
@@ -1242,22 +1175,6 @@ function NewRouteApi({ P }: { P: any }) {
               if (f) handleImportFile(f);
             }}
           />
-          <button
-            type="button"
-            className="btn ghost"
-            disabled={importing}
-            onClick={() => fileInputRef.current?.click()}
-          >
-            {importing ? (
-              <>
-                <Icon name="refresh" size="sm spin" /> Importando…
-              </>
-            ) : (
-              <>
-                <Icon name="upload" size="sm" /> Importar .CSV / .JSON
-              </>
-            )}
-          </button>
         </>
       }
     >
@@ -1285,11 +1202,7 @@ function NewRouteApi({ P }: { P: any }) {
           <div className="ep-panel">
             <div className="ep-head">
               <div className="ep-title">
-                <span className={ !draft.separateReturn ? 'sl-n pc' : 'sl-n start'}>
-                  {!draft.separateReturn ? 'P/C' : 'P'}
-                </span>
                 <b>Partida &amp; Chegada</b>
-                <span className="badge blue">{companyName}</span>
               </div>
 
               <button
@@ -1390,7 +1303,7 @@ function NewRouteApi({ P }: { P: any }) {
                 {startSuggestions && startSuggestions.length > 0 && (
                   <div className="sug" style={{ marginTop: 2 }}>
                     {startSuggestions.map((item: any, i: number) => (
-                      <button key={i} type="button" onClick={() => applyEndpointResult('start', item, startText)}>
+                      <button key={i} type="button" onMouseDown={e => e.preventDefault()} onClick={() => applyEndpointResult('start', item, startText)}>
                         <Icon name="pin" size="sm" />
                         <span>
                           {item.formattedAddress || `${item.street || ''}, ${item.number || ''}`}
@@ -1484,7 +1397,7 @@ function NewRouteApi({ P }: { P: any }) {
                   {startSuggestions && startSuggestions.length > 0 && (
                     <div className="sug" style={{ marginTop: 2 }}>
                       {startSuggestions.map((item: any, i: number) => (
-                        <button key={i} type="button" onClick={() => applyEndpointResult('start', item, startText)}>
+                        <button key={i} type="button" onMouseDown={e => e.preventDefault()} onClick={() => applyEndpointResult('start', item, startText)}>
                           <Icon name="pin" size="sm" />
                           <span>
                             {item.formattedAddress || `${item.street || ''}, ${item.number || ''}`}
@@ -1577,7 +1490,7 @@ function NewRouteApi({ P }: { P: any }) {
                   {endSuggestions && endSuggestions.length > 0 && (
                     <div className="sug" style={{ marginTop: 2 }}>
                       {endSuggestions.map((item: any, i: number) => (
-                        <button key={i} type="button" onClick={() => applyEndpointResult('end', item, endText)}>
+                        <button key={i} type="button" onMouseDown={e => e.preventDefault()} onClick={() => applyEndpointResult('end', item, endText)}>
                           <Icon name="pin" size="sm" />
                           <span>
                             {item.formattedAddress || `${item.street || ''}, ${item.number || ''}`}
@@ -1598,37 +1511,6 @@ function NewRouteApi({ P }: { P: any }) {
           <div className="card-head" style={{ marginBottom: 10 }}>
             <h3>Paradas de Entrega</h3>
             <span className="badge neutral mono-tag">{n} PARADAS</span>
-          </div>
-
-          {/* Faixa visual de Importação Drag & Drop / Arquivo (.CSV / .JSON) */}
-          <div
-            className={`nr-import-row ${dragOver ? 'drag-over' : ''}`}
-            onDragOver={e => {
-              e.preventDefault();
-              setDragOver(true);
-            }}
-            onDragLeave={() => setDragOver(false)}
-            onDrop={e => {
-              e.preventDefault();
-              setDragOver(false);
-              const f = e.dataTransfer.files?.[0];
-              if (f) handleImportFile(f);
-            }}
-          >
-            <div className="nr-import-info">
-              <Icon name="upload" size="sm" />
-              <span>
-                Importar paradas via <code>.CSV</code> ou <code>.JSON</code>
-              </span>
-            </div>
-            <button
-              type="button"
-              className="btn ghost sm"
-              disabled={importing}
-              onClick={() => fileInputRef.current?.click()}
-            >
-              {importing ? 'Processando…' : 'Selecionar arquivo'}
-            </button>
           </div>
 
           {/* Busca rápida de parada */}
@@ -1653,9 +1535,9 @@ function NewRouteApi({ P }: { P: any }) {
                 />
               </div>
               <button className="btn primary" type="button" onClick={handleSearch} disabled={searching}>
-                {searching ? <Icon name="refresh" size="xs spin" /> : <Icon name="search" size="sm" />} Buscar
+                {searching ? <Icon name="refresh" size="xs spin" /> : <Icon name="plus" size="sm" />} Adicionar parada
               </button>
-              <button className="btn ghost" type="button" onClick={clearAll} title="Limpar campos">
+              <button className="btn ghost" type="button" onClick={clearAll} title="Limpar">
                 <Icon name="close" size="sm" />
               </button>
             </div>
@@ -1666,7 +1548,7 @@ function NewRouteApi({ P }: { P: any }) {
             {suggestions && suggestions.length > 0 && (
               <div className="sug" style={{ marginTop: 4, marginBottom: 8 }}>
                 {suggestions.map((item: any, i: number) => (
-                  <button key={i} type="button" onClick={() => applyGoogleSuggestion(item, searchQuery)}>
+                  <button key={i} type="button" onMouseDown={e => e.preventDefault()} onClick={() => applyGoogleSuggestion(item, searchQuery)}>
                     <Icon name="pin" size="sm" />
                     <span>
                       {item.formattedAddress || `${item.street || ''}, ${item.number || ''}`}
@@ -1678,185 +1560,38 @@ function NewRouteApi({ P }: { P: any }) {
             )}
           </div>
 
-          {/* Rua e Número */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 110px', gap: 10, marginTop: 10 }}>
-            <div>
-              <label className="lbl" htmlFor="street" style={{ marginTop: 0 }}>
-                Rua / Logradouro *
-              </label>
-              <div className={`input ${errors.street ? 'err' : ''}`}>
-                <input
-                  id="street"
-                  placeholder="Av. Francisco Glicério"
-                  value={draft.street}
-                  onChange={e => {
-                    setDraft({ street: e.target.value });
-                    if (errors.street) setErrors(prev => ({ ...prev, street: undefined }));
-                  }}
-                />
-              </div>
+          {/* Faixa visual de Importação Drag & Drop / Arquivo (.CSV / .JSON) */}
+          <div
+            className={`nr-import-row ${dragOver ? 'drag-over' : ''}`}
+            onClick={() => fileInputRef.current?.click()}
+            onDragOver={e => {
+              e.preventDefault();
+              setDragOver(true);
+            }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={e => {
+              e.preventDefault();
+              setDragOver(false);
+              const f = e.dataTransfer.files?.[0];
+              if (f) handleImportFile(f);
+            }}
+          >
+            <div className="nr-import-info">
+              <Icon name="upload" size="md" />
+              <span>
+                Importar paradas via <code>.CSV</code> ou <code>.JSON</code>
+              </span>
             </div>
-
-            <div>
-              <label className="lbl" htmlFor="number" style={{ marginTop: 0 }}>
-                Número *
-              </label>
-              <div className={`input ${errors.number ? 'err' : ''}`}>
-                <input
-                  ref={numberInputRef}
-                  id="number"
-                  placeholder="900"
-                  value={draft.number}
-                  onChange={e => {
-                    setDraft({ number: e.target.value });
-                    if (errors.number) setErrors(prev => ({ ...prev, number: undefined }));
-                  }}
-                  onBlur={e => {
-                    const val = e.target.value.trim();
-                    if (val && draft.street.trim() && draft.city.trim()) {
-                      locateAddress(val);
-                    }
-                  }}
-                  onKeyDown={e => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      const val = (e.target as HTMLInputElement).value.trim();
-                      if (val && draft.street.trim() && draft.city.trim()) {
-                        locateAddress(val);
-                      }
-                    }
-                  }}
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Bairro, Cidade e UF */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 72px', gap: 10, marginTop: 10 }}>
-            <div>
-              <label className="lbl" htmlFor="district" style={{ marginTop: 0 }}>
-                Bairro *
-              </label>
-              <div className={`input ${errors.district ? 'err' : ''}`}>
-                <input
-                  id="district"
-                  placeholder="Centro"
-                  value={draft.district}
-                  onChange={e => {
-                    setDraft({ district: e.target.value });
-                    if (errors.district) setErrors(prev => ({ ...prev, district: undefined }));
-                  }}
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="lbl" htmlFor="city" style={{ marginTop: 0 }}>
-                Cidade *
-              </label>
-              <div className={`input ${errors.city ? 'err' : ''}`}>
-                <input
-                  id="city"
-                  placeholder="Campinas"
-                  value={draft.city}
-                  onChange={e => {
-                    setDraft({ city: e.target.value });
-                    if (errors.city) setErrors(prev => ({ ...prev, city: undefined }));
-                  }}
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="lbl" htmlFor="state" style={{ marginTop: 0 }}>
-                UF *
-              </label>
-              <div className={`input ${errors.state ? 'err' : ''}`}>
-                <input
-                  id="state"
-                  placeholder="SP"
-                  maxLength={2}
-                  style={{ textTransform: 'uppercase' }}
-                  value={draft.state}
-                  onChange={e => {
-                    setDraft({ state: e.target.value.toUpperCase() });
-                    if (errors.state) setErrors(prev => ({ ...prev, state: undefined }));
-                  }}
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* CEP, E-mail e Coordenada compactos */}
-          <div style={{ display: 'grid', gridTemplateColumns: '125px 1fr 1fr', gap: 10, marginTop: 10 }}>
-            <div>
-              <label className="lbl" htmlFor="detailCep" style={{ marginTop: 0 }}>
-                CEP
-              </label>
-              <div className={`input ${errors.cep ? 'err' : ''}`}>
-                <input
-                  id="detailCep"
-                  placeholder="00000-000"
-                  maxLength={9}
-                  value={draft.cep}
-                  onChange={e => {
-                    let v = e.target.value.replace(/\D/g, '');
-                    if (v.length > 8) v = v.slice(0, 8);
-                    if (v.length > 5) v = v.replace(/^(\d{5})(\d{1,3})$/, '$1-$2');
-                    setDraft({ cep: v });
-                  }}
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="lbl" htmlFor="em" style={{ marginTop: 0 }}>
-                E-mail destinatário
-              </label>
-              <div className={`input ${errors.email ? 'err' : ''}`}>
-                <input
-                  id="em"
-                  type="email"
-                  placeholder="Opcional"
-                  value={draft.email}
-                  onChange={e => {
-                    setDraft({ email: e.target.value });
-                    if (errors.email) setErrors(prev => ({ ...prev, email: undefined }));
-                  }}
-                />
-              </div>
-            </div>
-
-            <div>
-              <div className="row between" style={{ marginBottom: 4 }}>
-                <label className="lbl" style={{ margin: 0 }}>
-                  Coordenada *
-                </label>
-                <button
-                  type="button"
-                  className="link"
-                  style={{ fontSize: 11.5 }}
-                  onClick={() => locateAddress()}
-                  disabled={locating}
-                >
-                  {locating ? '…' : 'Localizar'}
-                </button>
-              </div>
-              <div className={`input ${errors.chosen ? 'err' : ''}`}>
-                <Icon name="pin" size="sm" />
-                <input
-                  readOnly
-                  className="mono-tag"
-                  value={draft.chosen ? `${draft.chosen.lat.toFixed(4)}, ${draft.chosen.lng.toFixed(4)}` : ''}
-                  placeholder="Mapa"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div style={{ marginTop: 12 }}>
-            <button className="btn primary block" type="button" onClick={add}>
-              <Icon name="plus" size="sm" /> Adicionar parada à lista
+            <button
+              type="button"
+              className="btn ghost sm"
+              disabled={importing}
+              onClick={e => {
+                e.stopPropagation();
+                fileInputRef.current?.click();
+              }}
+            >
+              {importing ? 'Processando…' : 'Selecionar arquivo'}
             </button>
           </div>
 
@@ -1870,8 +1605,7 @@ function NewRouteApi({ P }: { P: any }) {
                 <span className="sl-main">
                   <b>{effectiveStart.address}</b>
                   <small className="mono-tag">
-                    {samePC ? 'PARTIDA & CHEGADA' : 'PONTO DE PARTIDA · RETIRADA'} · {effectiveStart.lat.toFixed(4)},{' '}
-                    {effectiveStart.lng.toFixed(4)}
+                    {samePC ? 'PARTIDA & CHEGADA' : 'PONTO DE PARTIDA · RETIRADA'}
                   </small>
                 </span>
                 <button
@@ -1923,7 +1657,7 @@ function NewRouteApi({ P }: { P: any }) {
                 <span className="sl-main">
                   <b>{effectiveEnd.address}</b>
                   <small className="mono-tag">
-                    PONTO DE CHEGADA · RETORNO · {effectiveEnd.lat.toFixed(4)}, {effectiveEnd.lng.toFixed(4)}
+                    PONTO DE CHEGADA · RETORNO
                   </small>
                 </span>
                 <button

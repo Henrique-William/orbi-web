@@ -183,6 +183,7 @@ export default function BenchmarkMap({
         const map = new google.maps.Map(containerRef.current, {
           center: { lat: -22.905, lng: -47.058 },
           zoom: 12,
+          clickableIcons: false,
           controlSize: 28,
           gestureHandling: 'greedy',
           zoomControl: true,

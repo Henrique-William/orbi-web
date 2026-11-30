@@ -430,6 +430,7 @@ export default function GeoMap({
         const map = new google.maps.Map(host.current, {
           center: initialCenter,
           zoom: initialZoom,
+          clickableIcons: false,
           controlSize: 30,
           gestureHandling: scrollZoom !== false ? 'greedy' : 'cooperative',
           zoomControl: true,
