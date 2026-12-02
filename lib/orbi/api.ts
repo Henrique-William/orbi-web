@@ -442,8 +442,24 @@ export function enableApi(P: any) {
     const c = (k: string) => effectiveStops.filter((s: any) => s.status === k).length;
     const done = c('COMPLETED'), skipped = c('SKIPPED'), cancelled = c('CANCELLED');
     const handled = done + skipped + cancelled;
-    const rawDist = r.apiDistance > 0 ? (r.apiDistance > 200 ? r.apiDistance / 1000 : r.apiDistance) : 0;
+    const rawDist = r.apiDistance > 0 ? Number(r.apiDistance) : 0;
     const km = rawDist > 0 ? rawDist : P.geoKm(allStops);
+
+    const pickup = allStops.find((s: any) => s.isPickup);
+    const ret = allStops.find((s: any) => s.isReturn);
+    const deliveriesSorted = deliveryStops.slice().sort((a: any, b: any) => {
+      const orderA = a.originalOrder != null ? Number(a.originalOrder) : (a.deliveryOrder ?? 0);
+      const orderB = b.originalOrder != null ? Number(b.originalOrder) : (b.deliveryOrder ?? 0);
+      return orderA - orderB;
+    });
+    const preOptStops: any[] = [];
+    if (pickup) preOptStops.push(pickup);
+    preOptStops.push(...deliveriesSorted);
+    if (ret) preOptStops.push(ret);
+    const preOptKm = preOptStops.length >= 2 ? P.geoKm(preOptStops) : km;
+    const baselineKm = preOptKm > km ? preOptKm : km;
+    const savedKm = Math.max(0, baselineKm - km);
+    const savedKmPct = baselineKm > 0 ? Math.round((savedKm / baselineKm) * 100) : 0;
 
     const fallbackEstMinutes = Math.max(1, Math.round((km / 28) * 60 + total * 4));
     const estimatedDurationSeconds = r.estimatedDurationSeconds != null && r.estimatedDurationSeconds > 0
@@ -470,8 +486,7 @@ export function enableApi(P: any) {
     const fuelLiters = (km / KM_PER_LITER) + ((activeDurationSeconds / 3600) * IDLE_LITERS_PER_HOUR);
     const fuelCost = fuelLiters * FUEL_PRICE_BRL;
 
-    const baselineKm = km * 1.184;
-    const baselineDurationSeconds = Math.max(estimatedDurationSeconds * 1.22, activeDurationSeconds * 1.15);
+    const baselineDurationSeconds = activeDurationSeconds + (savedKm / 28) * 3600;
     const baselineFuelLiters = (baselineKm / KM_PER_LITER) + ((baselineDurationSeconds / 3600) * IDLE_LITERS_PER_HOUR);
     const fuelSavedLiters = Math.max(0, baselineFuelLiters - fuelLiters);
     const fuelSavings = fuelSavedLiters * FUEL_PRICE_BRL;
@@ -480,6 +495,9 @@ export function enableApi(P: any) {
     const cost = r.apiCost > 0 ? r.apiCost : fuelCost + total * 2.5;
     return {
       total, done, skipped, cancelled, handled, left: total - handled, units: 0, km,
+      baselineKm,
+      savedKm,
+      savedKmPct,
       minutes: estimatedMinutes,
       estimatedMinutes,
       estimatedDurationSeconds,

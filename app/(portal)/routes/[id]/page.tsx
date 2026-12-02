@@ -241,6 +241,8 @@ export default function RoutePage() {
             <div><span>{P.API ? 'Criação' : 'Janela'}</span><b>{r.window}</b></div>
             <div><span>Paradas</span><b>{inf.handled}/{inf.total} · {inf.done} entregues</b></div>
             <div><span>Distância</span><b>{num(inf.km, 1)} km</b></div>
+            {inf.baselineKm > 0 && <div><span>Distância original</span><b>{num(inf.baselineKm, 1)} km</b></div>}
+            {inf.savedKm > 0 && <div><span>Km economizados</span><b><span className="txt-green">−{num(inf.savedKm, 1)} km</span> (-{inf.savedKmPct}%)</b></div>}
             <div><span>Tempo de rota estimada</span><b>~{fmtMin(inf.estimatedMinutes)}</b></div>
             <div><span>Duração da rota</span><b>{r.status === 'COMPLETED' ? inf.completedDurationLabel : <span className="muted">Ao finalizar a rota</span>}</b></div>
             <div><span>Custo de combustível</span><b>{money(inf.fuelCost)} · {num(inf.fuelLiters, 1)} L</b></div>
